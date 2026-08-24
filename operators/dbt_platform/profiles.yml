@@ -1,0 +1,33 @@
+# dbt-duckdb profile for the platform project. Env vars mirror
+# operators/dbt/profiles.yml so both projects configure the same way.
+#
+# CONCURRENCY: DuckDB is a single-writer embedded file. Only Airflow may open
+# this path, and listenbrainz_dag must run with max_active_runs=1. Superset and
+# the Slack bot read the exported Postgres marts, never this file.
+platform:
+  target: dev
+  outputs:
+    dev:
+      type: duckdb
+      path: "{{ env_var('LB_DUCKDB_PATH', '/opt/airflow/dags/spotify/platform/platform.duckdb') }}"
+      threads: 4
+      extensions:
+        - postgres
+      settings:
+        # Pinned so nothing in this project depends on the host's zone.
+        # listened_at is naive UTC everywhere, but any accidental TIMESTAMPTZ
+        # (to_timestamp() returns one) would otherwise be rendered, cast to
+        # date, and bucketed through the local zone -- silently landing
+        # listens on the wrong day on a non-UTC machine.
+        TimeZone: "UTC"
+        # Sessionisation in Phase 3 sorts the whole fact by (user_id,
+        # listened_at); give it somewhere to spill before it needs to.
+        memory_limit: "{{ env_var('LB_DUCKDB_MEMORY_LIMIT', '6GB') }}"
+        temp_directory: "{{ env_var('LB_DUCKDB_TEMP_DIR', '/opt/airflow/dags/spotify/platform/tmp') }}"
+      attach:
+        # The personal Spotify history is read live from Postgres rather than
+        # exported to Parquet: it is ~10k rows, and a derived copy would drift
+        # from the Postgres source of truth.
+        - path: "dbname={{ env_var('SPOTIFY_PG_DB', 'airflow') }} user={{ env_var('SPOTIFY_PG_USER', 'airflow') }} password={{ env_var('SPOTIFY_PG_PASSWORD', 'airflow') }} host={{ env_var('SPOTIFY_PG_HOST', 'host.docker.internal') }} port={{ env_var('POSTGRES_HOST_PORT', '5433') }}"
+          type: postgres
+          alias: pg

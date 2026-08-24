@@ -1,6 +1,32 @@
-airflow-dbt==0.4.0
+# Airflow itself is intentionally absent: it is installed by the Airflow image,
+# and pinning it here would fight the constraints file that image ships with.
+# See setup/airflow_docker.md.
+
+# --- extraction / personal pipeline (unchanged) ---
 pandas==1.5.2
 psycopg2==2.9.5
 pyyaml==6.0
 requests==2.28.1
+pendulum==2.1.2
+
+# --- ListenBrainz platform (Phase 1) ---
+duckdb==1.5.5
+zstandard==0.24.0
+
+# --- dbt ---
+# Two adapters run against ONE dbt-core in this image: dbt-postgres for the
+# existing hourly personal project (operators/dbt/) and dbt-duckdb for the
+# platform project (operators/dbt_platform/). They must resolve to the same
+# dbt-core minor or pip will backtrack one of them into an incompatible
+# version, so keep these two lines in lockstep when bumping either.
+dbt-core~=1.11.0
+dbt-postgres~=1.11.0
+dbt-duckdb~=1.11.0
+airflow-dbt==0.4.0
+
+# --- slack bot ---
+flask==3.0.3
+anthropic==0.39.0
+
+# --- dev ---
 pytest==7.4.4

@@ -29,3 +29,4 @@ test_dag.py
 **profiles.yml
 # Allow committed profile that uses env vars only (no secrets)
 !operators/dbt/profiles.yml
+!operators/dbt_platform/profiles.yml

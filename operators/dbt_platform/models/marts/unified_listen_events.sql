@@ -1,0 +1,54 @@
+-- The unified fact. Grain: (source, user_id, listened_at, recording_msid).
+--
+-- recording_msid is in the grain because measurement of dump 2638 found
+-- (user_id, listened_at) collides on 3.326% of rows -- 149,423 in one day --
+-- while the four-column key is 100% unique with zero true duplicates. Those
+-- collisions are genuine distinct listens submitted in the same second, so
+-- deduping on the three-column key would destroy ~150k real listens per day.
+--
+-- Consecutive incremental dumps DO overlap: ingesting 2637 and 2638 together
+-- produced 312 colliding keys / 624 rows, every one of them a byte-identical
+-- payload, i.e. the same listen shipped in two dumps. Within a single dump
+-- there are zero duplicates, so Silver stays a faithful 1:1 mirror of Bronze
+-- (which keeps the Bronze==Silver reconciliation an exact equality) and the
+-- cross-dump dedup happens here instead.
+--
+-- duration_ms is only ~26% filled on the ListenBrainz side, so any
+-- global-scoped view must aggregate play COUNTS, never minutes. Minutes stay
+-- accurate only where source = 'spotify'.
+
+with listenbrainz as (
+    select * from {{ ref('stg_lb_listens') }}
+),
+
+personal as (
+    select * from {{ ref('stg_personal_listens') }}
+),
+
+combined as (
+    select * from listenbrainz
+    union all
+    select * from personal
+)
+
+select
+    listened_at,
+    cast(listened_at as date) as listened_date,
+    user_id,
+    source,
+    recording_msid,
+    artist_name,
+    track_name,
+    album_name,
+    duration_ms,
+    spotify_id,
+    artist_id
+
+from combined
+
+-- Deduplicate on the grain. Payloads of colliding rows are identical, so
+-- which row survives is immaterial; the ordering only makes it deterministic.
+qualify row_number() over (
+    partition by source, user_id, listened_at, recording_msid
+    order by track_name, album_name
+) = 1

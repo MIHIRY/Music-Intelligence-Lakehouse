@@ -60,7 +60,94 @@ def request_with_retry(url, headers, max_retries=3, backoff_seconds=2, timeout=3
         return response
 
 
+def spotify_cursor_ms(max_played_at_utc, now=None):
+    """Milliseconds-since-epoch cursor for recently-played's `after` param.
 
+    `spotify_songs.played_at_utc` is a Postgres `timestamp` (no time zone), so
+    psycopg2 returns a NAIVE datetime that nonetheless holds a UTC value.
+    Calling .timestamp() on it directly makes Python interpret it in the host's
+    LOCAL zone: west of UTC that pushes the cursor hours into the future, the
+    endpoint returns zero items, and the pipeline silently stops ingesting
+    without raising. The tzinfo is stamped on explicitly to pin it to UTC.
+
+    `max_played_at_utc` of None means the table is empty, so fall back to
+    t - 90 days.
+    """
+    if max_played_at_utc is None:
+        now = now or dt.datetime.now(dt.timezone.utc)
+        return int((now - dt.timedelta(days=90)).timestamp()) * 1000
+
+    if max_played_at_utc.tzinfo is None:
+        max_played_at_utc = max_played_at_utc.replace(tzinfo=dt.timezone.utc)
+    return int(max_played_at_utc.timestamp()) * 1000
+
+
+def extract_song_rows(song_data):
+    """Pluck the spotify_songs columns out of a recently-played page.
+
+    `artist_name` and `artist_id` both come from `track.artists[0]`. They used
+    to be read from different objects -- the name from `track.album.artists[0]`
+    -- which disagree on compilations (album credited to "Various Artists") and
+    on features, so a row could name one artist and key on another.
+    """
+    rows = {
+        "played_at_utc": [],
+        "played_date_utc": [],
+        "song_name": [],
+        "artist_name": [],
+        "song_duration_ms": [],
+        "song_link": [],
+        "album_art_link": [],
+        "album_name": [],
+        "album_id": [],
+        "artist_id": [],
+        "track_id": [],
+    }
+
+    for song in song_data["items"]:
+        track = song["track"]
+        artist = track["artists"][0]
+        images = track["album"]["images"]
+
+        rows["played_at_utc"].append(song["played_at"])
+        rows["played_date_utc"].append(song["played_at"][0:10])
+        rows["song_name"].append(track["name"])
+        rows["artist_name"].append(artist["name"])
+        rows["song_duration_ms"].append(track["duration_ms"])
+        rows["song_link"].append(track["external_urls"]["spotify"])
+        # images are ordered widest-first; index 1 is the medium (300px) art.
+        # Singles occasionally ship only one image, so fall back rather than
+        # blowing up the whole run on an IndexError.
+        rows["album_art_link"].append(images[1]["url"] if len(images) > 1 else (images[0]["url"] if images else None))
+        rows["album_name"].append(track["album"]["name"])
+        rows["album_id"].append(track["album"]["id"])
+        rows["artist_id"].append(artist["id"])
+        rows["track_id"].append(track["id"])
+
+    return rows
+
+
+def write_daily_archive(song_df, songs_root):
+    """Append each played date's rows to
+    `<songs_root>/<year>/<month>/<date>.csv`.
+
+    Both branches filter `song_df` down to the date being written. The append
+    branch previously concatenated the whole batch, so a run spanning N dates
+    wrote every row into all N of that run's files.
+    """
+    for date in set(song_df["played_date_utc"]):
+        played_dt = datetime.strptime(date, "%Y-%m-%d")
+        output_song_dir = Path(f"{songs_root}/{played_dt.year}/{played_dt.month}")
+        path_to_songs_file = f"{output_song_dir}/{date}.csv"
+
+        day_df = song_df.loc[song_df["played_date_utc"] == date]
+        if os.path.exists(path_to_songs_file):
+            day_df = pd.concat(
+                [pd.read_csv(path_to_songs_file), day_df], ignore_index=True
+            )
+        else:
+            output_song_dir.mkdir(parents=True, exist_ok=True)
+        day_df.to_csv(path_to_songs_file, index=False)
 
 
 class RetrieveSongs:
@@ -82,15 +169,8 @@ class RetrieveSongs:
             # Table does not exist, treat as no data
             max_played_at_utc = None
 
-        # If the spotify_songs table is empty, grab the earliest data we can. Set at t - 90 days for now.
-        if max_played_at_utc is None:
-            today = dt.datetime.now()
-            previous_date = today - dt.timedelta(days=90)
-            previous_date_unix_timestamp = int(previous_date.timestamp()) * 1000
-            latest_timestamp = previous_date_unix_timestamp
-        else:
-            latest_timestamp = int(max_played_at_utc.timestamp()) * 1000
-        return latest_timestamp
+        # If the spotify_songs table is empty, this falls back to t - 90 days.
+        return spotify_cursor_ms(max_played_at_utc)
 
     # Extract recently played songs from Spotify API
     def get_songs(self):
@@ -130,46 +210,9 @@ class RetrieveSongs:
             )
             raise
 
-        played_at_utc = []
-        played_date_utc = []
-        song_names = []
-        artist_names = []
-        song_durations_ms = []
-        song_links = []
-        album_art_links = []
-        album_names = []
-        album_ids = []
-        artist_ids = []
-        track_ids = []
-
         # Extract only the necessary data from the json object
-        for song in song_data["items"]:
-            played_at_utc.append(song["played_at"])
-            played_date_utc.append(song["played_at"][0:10])
-            song_names.append(song["track"]["name"])
-            artist_names.append(song["track"]["album"]["artists"][0]["name"])
-            song_durations_ms.append(song["track"]["duration_ms"])
-            song_links.append(song["track"]["external_urls"]["spotify"])
-            album_art_links.append(song["track"]["album"]["images"][1]["url"])
-            album_names.append(song["track"]["album"]["name"])
-            album_ids.append(song["track"]["album"]["id"])
-            artist_ids.append(song["track"]["artists"][0]["id"])
-            track_ids.append(song["track"]["id"])
-
-        # Prepare a dictionary in order to turn it into a pandas dataframe
-        song_dict = {
-            "played_at_utc": played_at_utc,
-            "played_date_utc": played_date_utc,
-            "song_name": song_names,
-            "artist_name": artist_names,
-            "song_duration_ms": song_durations_ms,
-            "song_link": song_links,
-            "album_art_link": album_art_links,
-            "album_name": album_names,
-            "album_id": album_ids,
-            "artist_id": artist_ids,
-            "track_id": track_ids,
-        }
+        song_dict = extract_song_rows(song_data)
+        artist_ids = song_dict["artist_id"]
 
         song_df = pd.DataFrame(
             song_dict,
@@ -196,25 +239,7 @@ class RetrieveSongs:
         song_df = song_df.iloc[1:, :]
         song_df.to_csv(f"{songs}.csv", index=False)
 
-        for date in set(song_df["played_date_utc"]):
-            played_dt = datetime.strptime(date, "%Y-%m-%d")
-            date_year = played_dt.year
-            date_month = played_dt.month
-            output_song_dir = Path(f"{songs}/{date_year}/{date_month}")
-            output_song_file = f"{date}.csv"
-            path_to_songs_file = f"{output_song_dir}/{output_song_file}"
-            songs_file_exists = os.path.exists(path_to_songs_file)
-            print(songs_file_exists)
-            # Check to see if file exists. If not create a new file, else append to existing file.
-            if songs_file_exists:
-                curr_song_df = pd.read_csv(path_to_songs_file)
-                curr_song_df = pd.concat([curr_song_df, song_df], ignore_index=True)
-                curr_song_df.to_csv(path_to_songs_file, index=False)
-            else:
-                output_song_dir.mkdir(parents=True, exist_ok=True)
-                song_df.loc[song_df["played_date_utc"] == date].to_csv(
-                    f"{output_song_dir}/{date}.csv", index=False
-                )
+        write_daily_archive(song_df, songs)
 
         # Retrieve the corresponding genres for the artists in the artist_ids list
         artist_ids_genres = []

@@ -1,0 +1,39 @@
+version: 2
+
+models:
+  - name: unified_listen_events
+    description: >
+      One row per listen across both sources. Grain is
+      (source, user_id, listened_at, recording_msid).
+    columns:
+      - name: listened_at
+        description: 'UTC. Never converted -- the personal project converts for its own dashboards only.'
+        tests:
+          - not_null
+      - name: user_id
+        description: "ListenBrainz user_name, or the constant 'me' for personal history."
+        tests:
+          - not_null
+      - name: source
+        description: "'listenbrainz', 'spotify', or whatever stg_songs.source carries (e.g. lastfm-api)."
+        tests:
+          - not_null
+      - name: artist_name
+        description: 'Free text. The only join key on the public side -- MBIDs are present on 0.02% of rows.'
+        tests:
+          - not_null
+
+  - name: fct_artist_daily
+    description: >
+      Artist x date x source rollup. Phases 2 and 3 read this instead of the
+      full fact.
+    columns:
+      - name: artist_name
+        tests:
+          - not_null
+      - name: listened_date
+        tests:
+          - not_null
+      - name: play_count
+        tests:
+          - not_null

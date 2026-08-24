@@ -1,0 +1,57 @@
+# Platform dbt project: unified Spotify + ListenBrainz analytics on DuckDB.
+#
+# Deliberately separate from operators/dbt/ (dbt-postgres, hourly, personal
+# only). That project works, is tiny, and gives hourly-fresh personal
+# dashboards; migrating it here would slow it to daily and rewrite working
+# models for no gain. The two overlap only on fct_listening_activity
+# (personal, Postgres) vs unified_listen_events (both, DuckDB).
+name: 'dbt_platform'
+version: '1.0.0'
+config-version: 2
+
+profile: 'platform'
+
+model-paths: ["models"]
+analysis-paths: ["analyses"]
+test-paths: ["tests"]
+seed-paths: ["seeds"]
+macro-paths: ["macros"]
+snapshot-paths: ["snapshots"]
+
+target-path: "target"
+clean-targets:
+  - "target"
+  - "dbt_packages"
+
+vars:
+  # Marts exported to Postgres for Superset and the Slack bot. DuckDB cannot
+  # serve concurrent readers while Airflow writes, so nothing reads it directly.
+  #
+  # AGGREGATES ONLY. unified_listen_events is deliberately NOT here: it is
+  # ~135M rows, and copying it nightly over the Postgres ATTACH connection
+  # would put tens of GB into the same Postgres the hourly spotify_dag writes
+  # to -- exactly the "no 40-50GB of Postgres disk" this architecture exists to
+  # avoid. Postgres holds a few hundred MB of aggregates; the full fact stays
+  # in Parquet/DuckDB where Airflow reads it.
+  # Each entry is {name, where?}. `where` windows what crosses into Postgres
+  # without shrinking the DuckDB mart, so Phase 2's lifecycle model can still
+  # reach full history locally.
+  exported_marts:
+    - name: fct_artist_daily
+      # Measured: the unwindowed table grows ~1.5M rows per dump and would
+      # reach ~1.5GB in Postgres across a 30-dump backfill. 75.9% of rows are
+      # older than a year -- the tail of users backfilling listens as far back
+      # as 2005 -- and Radar's day/week/month deltas and 28-day z-scores only
+      # ever look at recent dates.
+      where: "listened_date >= current_date - interval '365 days'"
+
+models:
+  dbt_platform:
+    # Gold rebuilds from Parquet fast enough to full-refresh nightly
+    # (135M rows parse in ~100s), so there are no incremental models here and
+    # no is_incremental()/unique_key management.
+    +materialized: table
+    staging:
+      +schema: staging
+    marts:
+      +schema: gold

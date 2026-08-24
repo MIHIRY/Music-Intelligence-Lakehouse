@@ -1,0 +1,33 @@
+version: 2
+
+sources:
+  - name: silver
+    description: 'ListenBrainz listens, parsed from Bronze dumps into Parquet'
+    tables:
+      - name: listens
+        description: >
+          One row per line of every ingested Bronze dump. No dedup is applied:
+          dump 2638 measured 0 true duplicates on (user_id, listened_at,
+          recording_msid), so Bronze lines and Silver rows reconcile exactly.
+        meta:
+          # env_var is called directly here rather than via a dbt_project.yml
+          # var: nesting {{ env_var() }} inside a project var and re-rendering
+          # it through source meta strips a brace layer and emits broken SQL.
+          # One Parquet per dump, no hive partitioning -- listens span
+          # 2005-2026, so partitioning by listen time scatters a single daily
+          # dump across 246 (year, month) directories.
+          external_location: "read_parquet('{{ env_var('LB_SILVER_DIR', '/opt/airflow/dags/spotify/platform/silver') }}/listens-*.parquet', union_by_name=true)"
+
+  - name: personal
+    description: 'The existing hourly Spotify pipeline, read live over ATTACH'
+    database: pg
+    schema: staging
+    tables:
+      - name: stg_songs
+        description: >
+          Read instead of raw public.spotify_songs on purpose: stg_songs
+          already applies the spotify_excluded_plays anti-join. Reading the raw
+          table would reproduce inside the platform the exact discrepancy the
+          Slack bot has today. Its `source` column also distinguishes the
+          existing Last.fm historical backfill rows from Spotify rows, so
+          source must be carried through rather than hardcoded to 'spotify'.
