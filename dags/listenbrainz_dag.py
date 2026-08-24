@@ -8,11 +8,13 @@ Nothing here touches spotify_dag, copy_to_postgres, or operators/dbt/.
 """
 
 import json
+import os
 import sys
 
 sys.path.append("/opt/airflow/operators")
 from datetime import datetime, timedelta
 
+import genre_backfill as gb
 import listenbrainz_ingest as lb
 from airflow import DAG
 from airflow.models import Variable
@@ -142,6 +144,44 @@ def ingest_pending_dumps(**context):
     return total_rows
 
 
+def backfill_artist_genres(**context):
+    """Top up `dim_artists_genre` from Last.fm.
+
+    Capped per run: the full ~50k-artist scope runs at a measured 1.87
+    artists/sec (~7.4 hours), which is a manual one-off, not something a daily
+    DAG should sit through. Each run resolves the next slice, most-played
+    artists first, and skips everything already resolved -- including artists
+    already recorded as unclassifiable, so the rate limit is never spent
+    re-asking about them.
+
+    Always leaves the Parquet file on disk, even with no API key, because dbt
+    reads it as a source and a missing file fails the whole build.
+    """
+    out_path = f"{PLATFORM_ROOT}/silver/dim_artists_genre.parquet"
+    api_key = Variable.get("LASTFM_API_KEY", default_var="") or os.environ.get(
+        "LASTFM_API_KEY", ""
+    )
+
+    if not api_key:
+        print("LASTFM_API_KEY not set -- skipping backfill.")
+        if not os.path.exists(out_path):
+            gb.write_dim([], out_path)
+            print(f"wrote empty dim to {out_path} so dbt's source resolves")
+        return 0
+
+    stats = gb.backfill_genres(
+        silver_glob=f"{PLATFORM_ROOT}/silver/listens-*.parquet",
+        out_path=out_path,
+        api_key=api_key,
+        limit=int(Variable.get("LB_GENRE_SCOPE", default_var="50000")),
+        max_new=int(Variable.get("LB_GENRE_MAX_PER_RUN", default_var="2000")),
+        requests_per_second=float(
+            Variable.get("LB_GENRE_REQUESTS_PER_SECOND", default_var="3.0")
+        ),
+    )
+    return stats["matched"]
+
+
 with DAG(
     dag_id="listenbrainz_dag",
     schedule_interval="0 3 * * *",
@@ -159,6 +199,11 @@ with DAG(
     ingest = PythonOperator(
         task_id="ingest_listenbrainz_dumps",
         python_callable=ingest_pending_dumps,
+    )
+
+    genre_backfill = PythonOperator(
+        task_id="backfill_artist_genres",
+        python_callable=backfill_artist_genres,
     )
 
     # BashOperator rather than airflow-dbt's DbtRunOperator/DbtTestOperator:
@@ -202,6 +247,7 @@ with DAG(
     (
         start_task
         >> ingest
+        >> genre_backfill
         >> dbt_run
         >> dbt_test
         >> export_marts

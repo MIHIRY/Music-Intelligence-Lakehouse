@@ -29,6 +29,14 @@ combined as (
     select * from listenbrainz
     union all
     select * from personal
+),
+
+-- Genre applies to both sources: artist_name is the only key the public side
+-- has, so the same Last.fm-backfilled dim serves personal rows too. ~50k rows,
+-- so this is a trivial hash-join build side against the fact.
+genres as (
+    select artist_name, artist_genre
+    from {{ source('silver', 'artists_genre') }}
 )
 
 select
@@ -42,9 +50,11 @@ select
     album_name,
     duration_ms,
     spotify_id,
-    artist_id
+    artist_id,
+    genres.artist_genre
 
 from combined
+left join genres using (artist_name)
 
 -- Deduplicate on the grain. Payloads of colliding rows are identical, so
 -- which row survives is immaterial; the ordering only makes it deterministic.

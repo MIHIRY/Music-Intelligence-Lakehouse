@@ -18,6 +18,16 @@ sources:
           # dump across 246 (year, month) directories.
           external_location: "read_parquet('{{ env_var('LB_SILVER_DIR', '/opt/airflow/dags/spotify/platform/silver') }}/listens-*.parquet', union_by_name=true)"
 
+      - name: artists_genre
+        description: >
+          Artist -> genre, backfilled from Last.fm by
+          operators/genre_backfill.py. ListenBrainz carries no genre and its
+          MBID coverage is 0.02%, so artist NAME is the only usable key.
+          Measured 97.0% match rate over 300 real top artists. Always exists
+          once the backfill task has run once, even if empty.
+        meta:
+          external_location: "read_parquet('{{ env_var('LB_SILVER_DIR', '/opt/airflow/dags/spotify/platform/silver') }}/dim_artists_genre.parquet')"
+
   - name: personal
     description: 'The existing hourly Spotify pipeline, read live over ATTACH'
     database: pg

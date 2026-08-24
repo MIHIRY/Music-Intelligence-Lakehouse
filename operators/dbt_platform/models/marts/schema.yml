@@ -22,6 +22,11 @@ models:
         description: 'Free text. The only join key on the public side -- MBIDs are present on 0.02% of rows.'
         tests:
           - not_null
+      - name: artist_genre
+        description: >
+          Backfilled from Last.fm by artist name. Null for artists outside the
+          backfilled head, or that Last.fm cannot classify (3% of the 300-artist
+          sample). Not tested for not_null -- sparsity is expected.
 
   - name: fct_artist_daily
     description: >
