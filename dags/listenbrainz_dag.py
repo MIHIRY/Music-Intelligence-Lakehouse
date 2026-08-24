@@ -70,6 +70,17 @@ INGESTED_DUMPS_VAR = "LB_INGESTED_DUMP_IDS"
 PLATFORM_ROOT = "/opt/airflow/dags/spotify/platform"
 DBT_DIR = "/opt/airflow/operators/dbt_platform/"
 
+# dbt runs from its OWN virtualenv, not Airflow's interpreter. Measured in
+# apache/airflow:2.10.5: installing dbt-core alongside Airflow drags protobuf
+# from 4.25.6 to 6.33.6 and breaks eight google-cloud packages Airflow ships.
+# A separate venv leaves Airflow's dependencies untouched (verified: protobuf
+# stayed 4.25.6) and costs nothing, because both dbt projects already shell out
+# to a binary rather than importing dbt.
+#
+# Create it once in the image:
+#   python -m venv /opt/dbt-venv && /opt/dbt-venv/bin/pip install #       "dbt-core~=1.11.0" "dbt-duckdb~=1.11.0" "dbt-postgres~=1.11.0" duckdb
+DBT_BIN = Variable.get("LB_DBT_BIN", default_var="/opt/dbt-venv/bin/dbt")
+
 
 def _dbt_env():
     """Env shared by every dbt invocation in this DAG.
@@ -218,14 +229,14 @@ with DAG(
     # where pip installs the `dbt` console script.
     dbt_run = BashOperator(
         task_id="dbt_run",
-        bash_command=f"cd {DBT_DIR} && dbt run --profiles-dir {DBT_DIR}",
+        bash_command=f"cd {DBT_DIR} && {DBT_BIN} run --profiles-dir {DBT_DIR}",
         env=dbt_env,
         append_env=True,
     )
 
     dbt_test = BashOperator(
         task_id="dbt_test",
-        bash_command=f"cd {DBT_DIR} && dbt test --profiles-dir {DBT_DIR}",
+        bash_command=f"cd {DBT_DIR} && {DBT_BIN} test --profiles-dir {DBT_DIR}",
         env=dbt_env,
         append_env=True,
     )
@@ -233,8 +244,8 @@ with DAG(
     export_marts = BashOperator(
         task_id="export_marts_to_postgres",
         bash_command=(
-            f"cd {DBT_DIR} && dbt run-operation export_marts_to_postgres "
-            f"--profiles-dir {DBT_DIR}"
+            f"cd {DBT_DIR} && {DBT_BIN} run-operation "
+            f"export_marts_to_postgres --profiles-dir {DBT_DIR}"
         ),
         env=dbt_env,
         append_env=True,
