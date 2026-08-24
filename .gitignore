@@ -1,0 +1,31 @@
+__pycache__/
+.pytest_cache/
+.venv/
+steps.txt
+secrets.py
+.DS_Store
+**/*.env
+dev_script.py
+.user.yml
+references.md
+spotify.drawio
+**/extended_streaming_history/
+backfill_extended_streaming_history.py
+tests.ipynb
+operators/venv/
+operators/spotify_secrets.py
+operators/app_secrets.py
+
+# Airflow
+**/logs/*
+**/dags/spotify_data/
+test_dag.py
+
+# dbt
+**target/
+**dbt_packages/
+**logs/
+**.log
+**profiles.yml
+# Allow committed profile that uses env vars only (no secrets)
+!operators/dbt/profiles.yml
