@@ -30,3 +30,16 @@ test_dag.py
 # Allow committed profile that uses env vars only (no secrets)
 !operators/dbt/profiles.yml
 !operators/dbt_platform/profiles.yml
+
+# Local dev scratch: Bronze tarballs, Silver Parquet and DuckDB files built by
+# operators/dbt_platform/local_dev.py and the genre backfill. All derived and
+# rebuildable -- 252MB of it was committed by accident once.
+.local/
+.dbt_local/
+.analysis_pytest_tmp/
+
+# ListenBrainz platform data root inside the Airflow dags mount, plus the
+# DuckDB warehouse. Bronze/Silver/Gold are all large and rebuildable.
+platform/
+*.duckdb
+*.duckdb.wal
