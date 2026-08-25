@@ -2,6 +2,17 @@
 # and pinning it here would fight the constraints file that image ships with.
 # See setup/airflow_docker.md.
 
+# --- Airflow providers (pinned, not left to the image) ---
+# HARD PIN, do not relax. PostgresOperator was REMOVED in
+# apache-airflow-providers-postgres 6.0, and dags/spotify_dag.py imports it, so
+# on 6.x that DAG fails to parse entirely and the hourly personal pipeline stops
+# with no data-level error to notice. Verified against apache/airflow:2.10.5:
+# 6.0.0 -> ModuleNotFoundError: airflow.providers.postgres.operators
+# 5.14.0 -> parses, 15 tasks.
+# Moving past 5.x means first rewriting spotify_dag's PostgresOperator usage to
+# SQLExecuteQueryOperator -- a change to the deliberately-protected pipeline.
+apache-airflow-providers-postgres==5.14.0
+
 # --- extraction / personal pipeline (unchanged) ---
 pandas==1.5.2
 psycopg2==2.9.5

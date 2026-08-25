@@ -36,9 +36,15 @@ own environment:
 pip install duckdb==1.5.5 zstandard==0.24.0
 ```
 
-`apache-airflow-providers-postgres` must be **< 6.0**. `PostgresOperator` was
-removed in 6.x, and `dags/spotify_dag.py` still imports it — on 6.0.0 that DAG
-fails to parse entirely. Verified: 6.0.0 fails, 5.14.0 parses (15 tasks).
+`apache-airflow-providers-postgres` is **pinned to 5.14.0** in
+`requirements.txt`. `PostgresOperator` was removed in 6.x and
+`dags/spotify_dag.py` imports it, so on 6.0.0 that DAG fails to parse entirely
+and the hourly personal pipeline stops silently. Verified: 6.0.0 fails,
+5.14.0 parses (15 tasks).
+
+Do not relax this pin without first rewriting `spotify_dag`'s `PostgresOperator`
+usage to `SQLExecuteQueryOperator` — which means touching the deliberately
+protected personal pipeline.
 
 ## 3. Mounts
 
@@ -54,7 +60,7 @@ and the project's data root at `/opt/airflow/dags/spotify`.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `LASTFM_API_KEY` | — | genre backfill; **set a `fernet_key` first or it is stored in plaintext** |
+| `LASTFM_API_KEY` | — | genre backfill. **Set `AIRFLOW__CORE__FERNET_KEY` before storing it**, or Airflow writes it to the metadata DB as plaintext (`is_encrypted = f`) |
 | `LB_INGESTED_DUMP_IDS` | `[]` | JSON list of ingested dump ids. Set it to skip a backfill |
 | `LB_GENRE_MAX_PER_RUN` | `2000` | caps genre resolution per run (~18 min) |
 | `LB_DBT_BIN` | `/opt/dbt-venv/bin/dbt` | dbt binary |
