@@ -124,7 +124,8 @@ def main():
     print(f"\nready: {len(listens)} Silver file(s), stub pg.staging.stg_songs")
     print("\nrun:")
     print(f"  cd operators/dbt_platform")
-    print(f'  LB_SILVER_DIR="{silver}" dbt build --profiles-dir "{workdir}"')
+    # --no-partial-parse: dbt silently skips new tests/*.sql off a stale manifest.
+    print(f'  LB_SILVER_DIR="{silver}" dbt build --no-partial-parse --profiles-dir "{workdir}"')
     print(f'  LB_SILVER_DIR="{silver}" dbt run-operation export_marts_to_postgres --profiles-dir "{workdir}"')
 
 

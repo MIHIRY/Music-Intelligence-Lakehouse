@@ -50,9 +50,14 @@ models:
   # of the listens inside it fall on that day -- the rest is users backfilling
   # history going back to 2005. So with only a couple of dumps ingested, two
   # dates hold full global volume and every other date holds a thin historical
-  # tail. Radar then faithfully reports that shape: z-scores in the hundreds,
-  # week-over-week changes in the tens of thousands of percent, and no artist
-  # ever classified 'peaking'.
+  # tail. Radar then faithfully reports that shape: z-scores in the hundreds and
+  # week-over-week changes in the tens of thousands of percent.
+  #
+  # NOTE: an earlier version of this comment also blamed "no artist ever
+  # classified 'peaking'" on incomplete data. That was wrong -- it was a bug in
+  # rpt_artist_lifecycle, which compared a 28-day daily AVERAGE against the
+  # all-time single-day MAXIMUM. Both sides are now 28-day sums, and 20,474
+  # artists classify as 'peaking' on this same dataset.
   #
   # The models are not wrong there -- the input is not yet representative.
   # These reports only become meaningful once the full run of dumps is

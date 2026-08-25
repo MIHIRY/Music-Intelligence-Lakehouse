@@ -5,4 +5,4 @@ select artist_name, listened_date, z_score
 from {{ ref('rpt_anomalies') }}
 where z_score is null
    or not isfinite(z_score)
-   or abs(z_score) <= 3
+   or abs(z_score) <= {{ var('radar_anomaly_z_threshold', 3) }}

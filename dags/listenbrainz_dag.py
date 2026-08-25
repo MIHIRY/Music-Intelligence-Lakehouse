@@ -227,16 +227,22 @@ with DAG(
     # append_env=True is REQUIRED: BashOperator otherwise replaces the entire
     # environment, dropping HOME and the PATH entry (/home/airflow/.local/bin)
     # where pip installs the `dbt` console script.
+    # --no-partial-parse on every invocation. dbt can silently skip a NEW
+    # tests/*.sql when a stale target/ manifest is present, emitting only a
+    # WARNING -- so the first run after a deploy that adds tests reports green
+    # without ever having run them, and export_marts_to_postgres then ships
+    # marts nothing validated. A few seconds of re-parse per daily run is a
+    # trivial price for the test suite actually existing.
     dbt_run = BashOperator(
         task_id="dbt_run",
-        bash_command=f"cd {DBT_DIR} && {DBT_BIN} run --profiles-dir {DBT_DIR}",
+        bash_command=f"cd {DBT_DIR} && {DBT_BIN} run --no-partial-parse --profiles-dir {DBT_DIR}",
         env=dbt_env,
         append_env=True,
     )
 
     dbt_test = BashOperator(
         task_id="dbt_test",
-        bash_command=f"cd {DBT_DIR} && {DBT_BIN} test --profiles-dir {DBT_DIR}",
+        bash_command=f"cd {DBT_DIR} && {DBT_BIN} test --no-partial-parse --profiles-dir {DBT_DIR}",
         env=dbt_env,
         append_env=True,
     )

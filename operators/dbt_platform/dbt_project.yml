@@ -39,7 +39,10 @@ vars:
   # --- Phase 2 Radar ---
   radar_window_days: 90            # dense series length; covers the 28-day
                                    # baseline plus MoM offsets with headroom
-  radar_min_plays: 10              # floor for entering the dense series
+  radar_min_plays: 10              # floor for entering the dense series,
+                                   # counted WITHIN radar_window_days
+  radar_lifecycle_min_plays: 10    # separate floor for lifecycle, counted over
+                                   # ALL history -- a different population
   radar_recent_days: 28            # lifecycle "recent" window
   radar_new_artist_days: 90        # first_seen inside this = candidate 'emerging'
   radar_anomaly_baseline_days: 28

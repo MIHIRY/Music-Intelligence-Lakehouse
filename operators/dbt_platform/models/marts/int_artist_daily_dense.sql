@@ -67,6 +67,22 @@ actual as (
     where f.listened_date > b.max_date - {{ window_days }}
     group by f.artist_name, f.listened_date
 
+),
+
+artist_start as (
+
+    -- Each artist's series starts at their FIRST in-window play, not at the
+    -- window edge. Spanning the full window for everyone fabricates zero-play
+    -- rows for dates before the artist appeared at all, which (a) consumers
+    -- cannot tell apart from "released nothing that day", and (b) silently
+    -- destroys debut detection: a first-ever spike gets scored against an
+    -- all-zero baseline, so the `baseline_stddev > 0` and
+    -- `baseline_mean >= 1.0` guards in rpt_anomalies drop exactly the most
+    -- interesting rows.
+    select artist_name, min(listened_date) as first_in_window
+    from actual
+    group by artist_name
+
 )
 
 select
@@ -75,7 +91,8 @@ select
     coalesce(x.play_count, 0) as play_count
 
 from eligible_artists a
-cross join date_spine s
+join artist_start st on st.artist_name = a.artist_name
+join date_spine s on s.listened_date >= st.first_in_window
 left join actual x
     on  x.artist_name   = a.artist_name
     and x.listened_date = s.listened_date

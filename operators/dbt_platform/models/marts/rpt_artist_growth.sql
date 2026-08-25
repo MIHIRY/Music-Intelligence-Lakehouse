@@ -30,15 +30,27 @@ offsets as (
         lag(play_count, 7)  over w as prev_week_play_count,
         lag(play_count, 28) over w as prev_month_play_count,
 
-        avg(play_count) over (
-            partition by artist_name order by listened_date
-            rows between 6 preceding and current row
-        ) as rolling_7day_avg,
+        -- NULL until the window is actually full. A partial window is biased
+        -- upward -- the missing days are the pre-series days that would have
+        -- been zeros -- and publishing it under a name that promises a 7- or
+        -- 28-day mean invites exactly the wrong read of an artist's first
+        -- fortnight. rpt_anomalies already refuses partial baselines; this
+        -- makes the two consistent.
+        case when count(*) over (
+                 partition by artist_name order by listened_date
+                 rows between 6 preceding and current row) = 7
+             then avg(play_count) over (
+                 partition by artist_name order by listened_date
+                 rows between 6 preceding and current row)
+        end as rolling_7day_avg,
 
-        avg(play_count) over (
-            partition by artist_name order by listened_date
-            rows between 27 preceding and current row
-        ) as rolling_28day_avg
+        case when count(*) over (
+                 partition by artist_name order by listened_date
+                 rows between 27 preceding and current row) = 28
+             then avg(play_count) over (
+                 partition by artist_name order by listened_date
+                 rows between 27 preceding and current row)
+        end as rolling_28day_avg
 
     from dense
     window w as (partition by artist_name order by listened_date)

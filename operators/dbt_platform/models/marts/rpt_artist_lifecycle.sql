@@ -12,7 +12,11 @@
 
 {{ config(materialized='table') }}
 
-{% set min_plays   = var('radar_min_plays', 10) %}
+-- Deliberately NOT radar_min_plays. That var means "plays inside the 90-day
+-- dense window"; this one means "plays across all history since 2005". Sharing
+-- one knob between them looks tidy and then quietly means two different things:
+-- tuning it for the recent window would silently reshape a lifetime cohort.
+{% set min_plays   = var('radar_lifecycle_min_plays', 10) %}
 {% set recent_days = var('radar_recent_days', 28) %}
 {% set new_days    = var('radar_new_artist_days', 90) %}
 
@@ -62,20 +66,50 @@ aggregated as (
 
 ),
 
+rolling_windows as (
+
+    -- Best-ever N-day volume, on the SAME basis as `recent_plays`.
+    --
+    -- RANGE ... INTERVAL, not ROWS: this reads the sparse per-day table, where
+    -- consecutive rows can be months apart. A ROWS frame would sum the last 28
+    -- rows-with-plays and call it 28 days. RANGE is date-aware, so absent days
+    -- simply contribute nothing -- which is exactly what a calendar window
+    -- means.
+    select
+        artist_name,
+        listened_date,
+        play_count,
+        sum(play_count) over (
+            partition by artist_name
+            order by listened_date
+            range between interval {{ recent_days - 1 }} days preceding
+                      and current row
+        ) as window_plays
+    from per_artist_day
+
+),
+
 peaks as (
 
-    -- Earliest date achieving the artist's maximum daily play count.
-    select artist_name, min(listened_date) as peak_date, play_count as peak_plays
+    select
+        artist_name,
+        max(window_plays) as peak_window_plays,
+        max(play_count)   as peak_day_plays
+    from rolling_windows
+    group by artist_name
+
+),
+
+peak_day as (
+
+    select artist_name, min(listened_date) as peak_date
     from (
-        select
-            artist_name,
-            listened_date,
-            play_count,
-            max(play_count) over (partition by artist_name) as max_plays
+        select artist_name, listened_date, play_count,
+               max(play_count) over (partition by artist_name) as max_plays
         from per_artist_day
     )
     where play_count = max_plays
-    group by artist_name, play_count
+    group by artist_name
 
 ),
 
@@ -85,41 +119,56 @@ final as (
         a.artist_name,
         a.first_seen,
         a.last_seen,
-        p.peak_date,
-        a.peak_plays,
+        pd.peak_date,
+        p.peak_day_plays,
+        p.peak_window_plays,
         a.total_plays,
         a.active_days,
         coalesce(a.recent_plays, 0) as recent_plays,
         coalesce(a.prior_plays, 0)  as prior_plays,
         date_diff('day', a.last_seen, b.max_date) as days_since_last_play,
 
-        -- Recent daily average against the best day ever. 1.0 means the artist
-        -- is sustaining its all-time peak; 0.1 means a tenth of it.
-        case when a.peak_plays > 0
-             then round(
-                 (coalesce(a.recent_plays, 0) / {{ recent_days }}.0) / a.peak_plays, 4)
+        -- Recent {{ recent_days }}-day volume against the best {{ recent_days }}-day
+        -- volume the artist has ever had. Both sides are sums over the same
+        -- window length, so 1.0 genuinely means "matching its best ever run".
+        --
+        -- This used to divide a DAILY AVERAGE by the best SINGLE DAY, which
+        -- compared a mean to a max: normal weekday variance puts the peak day
+        -- ~1.3x above the mean, so even an artist holding steady at its
+        -- all-time-high rate scored ~0.77 and was labelled 'declining'. Only a
+        -- perfectly flat series at its exact daily maximum could reach 0.8, so
+        -- 'peaking' was effectively unreachable and the four-state model
+        -- silently degenerated to three.
+        case when p.peak_window_plays > 0
+             then round(coalesce(a.recent_plays, 0) * 1.0 / p.peak_window_plays, 4)
         end as current_vs_peak_ratio,
 
         -- Evaluated in order; the first match wins, so the branches are
         -- mutually exclusive by construction and cannot fall through to null.
         case
             -- Nothing at all recently: the artist has gone quiet.
-            when date_diff('day', a.last_seen, b.max_date) > {{ recent_days }}
+            -- `>=` not `>`, so this agrees with the recent_plays window: a last
+            -- play exactly {{ recent_days }} days ago falls OUTSIDE
+            -- `listened_date > max_date - {{ recent_days }}`, giving
+            -- recent_plays = 0. Under `>` such an artist was called 'declining'
+            -- with a ratio of exactly 0, which is dormancy by any reading.
+            when date_diff('day', a.last_seen, b.max_date) >= {{ recent_days }}
                 then 'dormant'
             -- First appeared recently and still climbing.
             when a.first_seen > b.max_date - {{ new_days }}
                  and coalesce(a.recent_plays, 0) >= coalesce(a.prior_plays, 0)
                 then 'emerging'
-            -- Holding at or near its all-time high.
-            when a.peak_plays > 0
-                 and (coalesce(a.recent_plays, 0) / {{ recent_days }}.0) / a.peak_plays >= 0.8
+            -- Holding at or near its all-time best {{ recent_days }}-day run.
+            when p.peak_window_plays > 0
+                 and coalesce(a.recent_plays, 0) * 1.0 / p.peak_window_plays >= 0.8
                 then 'peaking'
             -- Still active, but below where it has been.
             else 'declining'
         end as status
 
     from aggregated a
-    join peaks p on p.artist_name = a.artist_name
+    join peaks    p  on p.artist_name  = a.artist_name
+    join peak_day pd on pd.artist_name = a.artist_name
     cross join bounds b
     where a.total_plays >= {{ min_plays }}
 
@@ -130,7 +179,8 @@ select
     first_seen,
     last_seen,
     peak_date,
-    peak_plays,
+    peak_day_plays,
+    peak_window_plays,
     total_plays,
     active_days,
     recent_plays,
