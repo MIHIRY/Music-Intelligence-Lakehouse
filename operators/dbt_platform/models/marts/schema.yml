@@ -110,7 +110,8 @@ models:
         tests:
           - not_null
           - accepted_values:
-              values: ['emerging', 'peaking', 'declining', 'dormant']
+              arguments:
+                values: ['emerging', 'peaking', 'declining', 'dormant']
       - name: current_vs_peak_ratio
         description: 'Recent daily average divided by the best single day ever.'
 
@@ -129,4 +130,5 @@ models:
       - name: direction
         tests:
           - accepted_values:
-              values: ['spike', 'drop']
+              arguments:
+                values: ['spike', 'drop']
