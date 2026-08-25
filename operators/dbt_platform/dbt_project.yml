@@ -36,6 +36,18 @@ vars:
   # Each entry is {name, where?}. `where` windows what crosses into Postgres
   # without shrinking the DuckDB mart, so Phase 2's lifecycle model can still
   # reach full history locally.
+  # --- Phase 2 Radar ---
+  radar_window_days: 90            # dense series length; covers the 28-day
+                                   # baseline plus MoM offsets with headroom
+  radar_min_plays: 10              # floor for entering the dense series
+  radar_recent_days: 28            # lifecycle "recent" window
+  radar_new_artist_days: 90        # first_seen inside this = candidate 'emerging'
+  radar_anomaly_baseline_days: 28
+  radar_anomaly_min_baseline: 1.0  # skip artists averaging under 1 play/day:
+                                   # their near-zero variance makes any single
+                                   # play look like a massive outlier
+  radar_anomaly_z_threshold: 3
+
   exported_marts:
     - name: fct_artist_daily
       # Measured: the unwindowed table grows ~1.5M rows per dump and would
@@ -44,6 +56,15 @@ vars:
       # as 2005 -- and Radar's day/week/month deltas and 28-day z-scores only
       # ever look at recent dates.
       where: "listened_date >= current_date - interval '365 days'"
+    # int_artist_daily_dense is deliberately NOT exported: it is an
+    # intermediate, and the reports below already carry everything it holds.
+    - name: rpt_artist_growth
+      where: "listened_date >= current_date - interval '365 days'"
+    - name: rpt_anomalies
+      where: "listened_date >= current_date - interval '365 days'"
+    # No `where`: one row per artist, no listened_date to filter on, and the
+    # whole point is history older than any window.
+    - name: rpt_artist_lifecycle
 
 models:
   dbt_platform:

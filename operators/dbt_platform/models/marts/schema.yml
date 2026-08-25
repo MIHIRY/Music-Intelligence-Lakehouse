@@ -42,3 +42,86 @@ models:
       - name: play_count
         tests:
           - not_null
+
+  # ---------------------------------------------------------------- Phase 2
+  #
+  # DATA-COMPLETENESS CAVEAT. Every Radar metric assumes CONTINUOUS daily
+  # coverage. A ListenBrainz dump carries a day of *submissions*, and only ~25%
+  # of the listens inside it fall on that day -- the rest is users backfilling
+  # history going back to 2005. So with only a couple of dumps ingested, two
+  # dates hold full global volume and every other date holds a thin historical
+  # tail. Radar then faithfully reports that shape: z-scores in the hundreds,
+  # week-over-week changes in the tens of thousands of percent, and no artist
+  # ever classified 'peaking'.
+  #
+  # The models are not wrong there -- the input is not yet representative.
+  # These reports only become meaningful once the full run of dumps is
+  # ingested and every date has real coverage.
+
+  - name: int_artist_daily_dense
+    description: >
+      Artist x date with gaps filled as zero plays, bounded to
+      `radar_window_days` and to artists with at least `radar_min_plays` in
+      that window. Exists because fct_artist_daily is sparse: 59% of artists
+      appear on exactly one day, so lag() over it compares across arbitrary
+      gaps rather than day to day.
+    columns:
+      - name: artist_name
+        tests: [not_null]
+      - name: listened_date
+        tests: [not_null]
+      - name: play_count
+        description: 'Summed across sources. Zero on days the artist was not played.'
+        tests: [not_null]
+
+  - name: rpt_artist_growth
+    description: >
+      Day-over-day, week-over-week and month-over-month change plus 7- and
+      28-day rolling averages. WoW/MoM use 7- and 28-day offsets so comparisons
+      stay weekday-aligned; listening has a strong weekly cycle and a 30-day
+      offset would fold it into the trend.
+    columns:
+      - name: artist_name
+        tests: [not_null]
+      - name: listened_date
+        tests: [not_null]
+      - name: day_over_day_pct_change
+        description: >
+          Null when the prior day had zero plays -- the common case on a dense
+          series, where percent change is undefined rather than infinite. Use
+          the absolute change columns for those rows.
+
+  - name: rpt_artist_lifecycle
+    description: >
+      One row per artist over ALL history: first_seen, peak, and a status of
+      emerging / peaking / declining / dormant. Computed in DuckDB against the
+      unwindowed mart -- first_seen taken from the 365-day Postgres export
+      would be wrong for every artist who started earlier.
+    columns:
+      - name: artist_name
+        tests: [not_null, unique]
+      - name: status
+        description: "emerging | peaking | declining | dormant"
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['emerging', 'peaking', 'declining', 'dormant']
+      - name: current_vs_peak_ratio
+        description: 'Recent daily average divided by the best single day ever.'
+
+  - name: rpt_anomalies
+    description: >
+      Days where an artist broke from its own trailing 28-day baseline by more
+      than 3 standard deviations. The baseline EXCLUDES the day being scored,
+      so a spike cannot inflate the mean it is measured against.
+    columns:
+      - name: artist_name
+        tests: [not_null]
+      - name: listened_date
+        tests: [not_null]
+      - name: z_score
+        tests: [not_null]
+      - name: direction
+        tests:
+          - accepted_values:
+              values: ['spike', 'drop']
