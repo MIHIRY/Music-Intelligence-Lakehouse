@@ -60,12 +60,14 @@ Throughout this entire process if any Airflow task fails an automatic Slack aler
 
 ## Slack Bot
 
-Beyond the scheduled weekly summary, there's an on-demand `/spotify` Slack slash command that lets you ask Claude questions about your listening history in plain English — it queries the `spotify_songs`/`spotify_genres` Postgres tables via Claude tool-calling and answers directly in Slack:
+Beyond the scheduled weekly summary, there's an on-demand `/spotify` Slack slash command that lets you ask Claude questions in plain English. It spans **two scopes** — your own listening (`spotify_analytics` marts, including skip/completion/minutes from the Extended Streaming History export) and the ~37k-user ListenBrainz population (`gold` marts) — with one tool that joins them:
 
 ```
-/spotify Who are my top artists this month?
-/spotify What genres did I listen to last week?
-/spotify Recent listens
+/spotify How many hours did I actually listen to in 2024?
+/spotify Which artists do I abandon most often?
+/spotify Which Liked Songs should I drop?
+/spotify Which artists have the most loyal audiences?      # global
+/spotify Recommend globally trending artists related to my taste   # both
 ```
 
 You'll see an immediate "Thinking…" reply, then the real answer once Claude and the DB respond. You can also DM the bot or @mention it in a channel for multi-turn follow-up questions (e.g. ask a question, then "what about last year?") — it keeps the last 20 messages of context per conversation.

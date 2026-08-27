@@ -95,6 +95,11 @@ def _dbt_env():
     """
     return {
         "LB_SILVER_DIR": f"{PLATFORM_ROOT}/silver",
+        # The Spotify Extended Streaming History export, read straight from
+        # JSON by models/personal/. Static history -- it never changes, so
+        # there is no ingest task for it. If the directory is absent the
+        # personal models build empty and the rest of the DAG is unaffected.
+        "SPOTIFY_HISTORY_DIR": f"{PLATFORM_ROOT}/history",
         "LB_DUCKDB_PATH": f"{PLATFORM_ROOT}/platform.duckdb",
         "LB_DUCKDB_TEMP_DIR": f"{PLATFORM_ROOT}/tmp",
         "LB_DUCKDB_MEMORY_LIMIT": Variable.get("LB_DUCKDB_MEMORY_LIMIT", default_var="6GB"),
@@ -257,6 +262,28 @@ with DAG(
         append_env=True,
     )
 
+    # A SECOND export, not an extension of the first: the personal marts land
+    # in their own Postgres schema off their own var list, and one
+    # run-operation writes one schema. Separated from export_marts so a
+    # failure here cannot leave the gold marts half-written, and so the two
+    # are independently retryable.
+    #
+    # DOWNSTREAM of export_marts rather than parallel with it, and that is not
+    # stylistic: both are dbt invocations that open the DuckDB file, which is
+    # single-writer. Running them side by side would put two connections on
+    # the same file inside one DAG run and deadlock exactly as two overlapping
+    # DAG runs would -- the reason max_active_runs is 1.
+    export_personal_marts = BashOperator(
+        task_id="export_personal_marts_to_postgres",
+        bash_command=(
+            f"cd {DBT_DIR} && {DBT_BIN} run-operation export_marts_to_postgres "
+            f"--args '{{schema: spotify_analytics, marts_var: personal_marts}}' "
+            f"--profiles-dir {DBT_DIR}"
+        ),
+        env=dbt_env,
+        append_env=True,
+    )
+
     end_task = DummyOperator(
         task_id="end", trigger_rule="none_failed_min_one_success"
     )
@@ -268,5 +295,6 @@ with DAG(
         >> dbt_run
         >> dbt_test
         >> export_marts
+        >> export_personal_marts
         >> end_task
     )

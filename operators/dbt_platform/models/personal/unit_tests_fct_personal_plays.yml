@@ -1,0 +1,99 @@
+version: 2
+
+# The span cut-over. This is the one piece of logic in the personal lane that
+# can be wrong while every model still builds, every grain test still passes,
+# and every number on every dashboard is quietly inflated -- the export and the
+# hourly API pipeline both cover 2022-12 to 2024-10, and there is no shared key
+# that would make a double-count show up as a duplicate.
+unit_tests:
+
+  - name: test_api_rows_inside_the_export_span_are_dropped
+    model: fct_personal_plays
+    given:
+      - input: ref('stg_spotify_history')
+        rows:
+          - {listened_at: '2022-01-01 10:00:00', listened_date: '2022-01-01', listened_at_local: '2022-01-01 15:30:00', local_timezone: 'Asia/Kolkata', track_id: 'h1', artist_name: 'A', track_name: 't1', album_name: 'al', ms_played: 200000, conn_country: 'IN', platform_family: 'android', reason_start: 'clickrow', reason_end: 'trackdone', is_completed: true, spotify_skipped_flag: false, shuffle: false, offline: false, incognito_mode: false}
+          - {listened_at: '2024-01-01 10:00:00', listened_date: '2024-01-01', listened_at_local: '2024-01-01 04:00:00', local_timezone: 'America/Chicago', track_id: 'h2', artist_name: 'A', track_name: 't2', album_name: 'al', ms_played: 100000, conn_country: 'US', platform_family: 'android', reason_start: 'clickrow', reason_end: 'fwdbtn', is_completed: false, spotify_skipped_flag: true, shuffle: false, offline: false, incognito_mode: false}
+      - input: source('personal', 'stg_songs')
+        rows:
+          # Squarely inside the export span -- the export already witnessed
+          # this window, so this row must NOT appear.
+          - {played_at_utc: '2023-06-01 10:00:00', artist_name: 'A', song_name: 'dupe', album_name: 'al', song_duration_ms: 200000, track_id: 'api_inside', artist_id: 'ar1', source: 'spotify'}
+          # After the export was cut: the only witness, must appear.
+          - {played_at_utc: '2025-06-01 10:00:00', artist_name: 'A', song_name: 'after', album_name: 'al', song_duration_ms: 200000, track_id: 'api_after', artist_id: 'ar1', source: 'spotify'}
+          # Before the export begins: the Last.fm historical backfill, must
+          # appear, and `source` must survive rather than being flattened to
+          # 'spotify'.
+          - {played_at_utc: '2019-06-01 10:00:00', artist_name: 'A', song_name: 'before', album_name: 'al', song_duration_ms: 200000, track_id: 'api_before', artist_id: 'ar1', source: 'lastfm-api'}
+      # read_parquet external location: no relation to introspect, so the
+      # fixture must carry its own types. Same reason as the source fixtures
+      # in unit_tests_stg_spotify_history.yml.
+      - input: source('silver', 'artists_genre')
+        format: sql
+        rows: |
+          select cast(null as varchar) as artist_name,
+                 cast(null as varchar) as artist_genre
+          where false
+      - input: source('personal', 'stg_genres')
+        rows: []
+    expect:
+      rows:
+        - {track_id: 'h1',         source: 'extended_history', has_playback_detail: true}
+        - {track_id: 'h2',         source: 'extended_history', has_playback_detail: true}
+        - {track_id: 'api_before', source: 'lastfm-api',       has_playback_detail: false}
+        - {track_id: 'api_after',  source: 'spotify',          has_playback_detail: false}
+
+  # song_duration_ms is the track's LENGTH. If it were ever substituted for
+  # ms_played the API half would report a full listen for every play, which is
+  # the exact overstatement this lane exists to correct -- and it would look
+  # completely reasonable in a chart.
+  - name: test_api_rows_carry_no_minutes_and_no_completion
+    model: fct_personal_plays
+    given:
+      - input: ref('stg_spotify_history')
+        rows:
+          - {listened_at: '2022-01-01 10:00:00', listened_date: '2022-01-01', listened_at_local: '2022-01-01 15:30:00', local_timezone: 'Asia/Kolkata', track_id: 'h1', artist_name: 'A', track_name: 't1', album_name: 'al', ms_played: 60000, conn_country: 'IN', platform_family: 'android', reason_start: 'clickrow', reason_end: 'trackdone', is_completed: true, spotify_skipped_flag: false, shuffle: false, offline: false, incognito_mode: false}
+      - input: source('personal', 'stg_songs')
+        rows:
+          - {played_at_utc: '2025-06-01 10:00:00', artist_name: 'A', song_name: 'after', album_name: 'al', song_duration_ms: 240000, track_id: 'api1', artist_id: 'ar1', source: 'spotify'}
+      # read_parquet external location: no relation to introspect, so the
+      # fixture must carry its own types. Same reason as the source fixtures
+      # in unit_tests_stg_spotify_history.yml.
+      - input: source('silver', 'artists_genre')
+        format: sql
+        rows: |
+          select cast(null as varchar) as artist_name,
+                 cast(null as varchar) as artist_genre
+          where false
+      - input: source('personal', 'stg_genres')
+        rows: []
+    expect:
+      rows:
+        - {track_id: 'h1',   minutes_played: 1.0,  is_completed: true,  has_playback_detail: true}
+        - {track_id: 'api1', minutes_played: null, is_completed: null,  has_playback_detail: false}
+
+  # Genre resolves by NAME because the export has no artist_id. Last.fm is
+  # primary (75% of plays); the Spotify API dim only fills what Last.fm missed.
+  - name: test_genre_prefers_lastfm_and_falls_back_to_the_spotify_dim
+    model: fct_personal_plays
+    given:
+      - input: ref('stg_spotify_history')
+        rows:
+          - {listened_at: '2022-01-01 10:00:00', listened_date: '2022-01-01', listened_at_local: '2022-01-01 15:30:00', local_timezone: 'Asia/Kolkata', track_id: 'g1', artist_name: 'BothKnow', track_name: 't', album_name: 'al', ms_played: 1000, conn_country: 'IN', platform_family: 'android', reason_start: 'clickrow', reason_end: 'trackdone', is_completed: true, spotify_skipped_flag: false, shuffle: false, offline: false, incognito_mode: false}
+          - {listened_at: '2022-01-01 11:00:00', listened_date: '2022-01-01', listened_at_local: '2022-01-01 16:30:00', local_timezone: 'Asia/Kolkata', track_id: 'g2', artist_name: 'SpotifyOnly', track_name: 't', album_name: 'al', ms_played: 1000, conn_country: 'IN', platform_family: 'android', reason_start: 'clickrow', reason_end: 'trackdone', is_completed: true, spotify_skipped_flag: false, shuffle: false, offline: false, incognito_mode: false}
+          - {listened_at: '2022-01-01 12:00:00', listened_date: '2022-01-01', listened_at_local: '2022-01-01 17:30:00', local_timezone: 'Asia/Kolkata', track_id: 'g3', artist_name: 'NobodyKnows', track_name: 't', album_name: 'al', ms_played: 1000, conn_country: 'IN', platform_family: 'android', reason_start: 'clickrow', reason_end: 'trackdone', is_completed: true, spotify_skipped_flag: false, shuffle: false, offline: false, incognito_mode: false}
+      - input: source('personal', 'stg_songs')
+        rows: []
+      - input: source('silver', 'artists_genre')
+        format: sql
+        rows: |
+          select 'BothKnow' as artist_name, 'from-lastfm' as artist_genre
+      - input: source('personal', 'stg_genres')
+        rows:
+          - {artist_id: 'x', artist_name: 'BothKnow',    artist_genre: 'from-spotify'}
+          - {artist_id: 'y', artist_name: 'SpotifyOnly', artist_genre: 'from-spotify'}
+    expect:
+      rows:
+        - {track_id: 'g1', artist_genre: 'from-lastfm'}
+        - {track_id: 'g2', artist_genre: 'from-spotify'}
+        - {track_id: 'g3', artist_genre: null}

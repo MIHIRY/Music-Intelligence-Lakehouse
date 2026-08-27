@@ -132,3 +132,125 @@ models:
           - accepted_values:
               arguments:
                 values: ['spike', 'drop']
+
+  # ---------------------------------------------------------------- Phase 3
+  #
+  # LEFT-CENSORING CAVEAT, READ BEFORE TRUSTING ANY OF THESE. Incremental dumps
+  # give a ~30-day dense observation window (~1.2M plays/day) plus a thin
+  # backfill tail reaching to 2002 (~50k plays/day). "First listen" therefore
+  # means "first listen THIS DATASET CARRIES", not "first listen ever":
+  # measured, 81.4% of users (30,598 / 37,569) have their earliest observed
+  # listen inside the dense window. That is the ingest boundary, not a signup
+  # surge. Cohort retention is deliberately absent for exactly this reason --
+  # rpt_retention_rolling answers a censoring-immune question instead.
+
+  - name: fct_sessions
+    description: >
+      Listening sessions. Grain is (source, user_id, session_seq); a gap
+      STRICTLY GREATER THAN intel_session_gap_minutes opens a new one, so a gap
+      of exactly 30:00 stays inside a session. Reads the full fact -- a daily
+      rollup has no listen timestamps to session on. It is the most expensive
+      Phase 3 model but not the only one scanning the fact: dim_users,
+      rpt_artist_loyalty and rpt_discovery are user-grained, and the keystone
+      carries no user_id, so it cannot serve them.
+    columns:
+      - name: session_id
+        description: 'source|user_id|session_seq'
+        tests: [not_null, unique]
+      - name: source
+        tests: [not_null]
+      - name: user_id
+        tests: [not_null]
+      - name: session_start
+        tests: [not_null]
+      - name: session_end
+        tests: [not_null]
+      - name: listen_count
+        tests: [not_null]
+      - name: duration_minutes
+        description: 'Wall-clock minutes from first to last listen. 0 for a single-listen session.'
+        tests: [not_null]
+
+  - name: dim_users
+    description: >
+      One row per (source, user_id).
+    columns:
+      - name: user_id
+        tests: [not_null]
+      - name: source
+        tests: [not_null]
+      - name: first_seen
+        description: >
+          A LOWER BOUND, NOT A SIGNUP DATE -- the earliest listen this dataset
+          carries. See the censoring caveat above before using it as a birth
+          event; that is what makes cohort retention unbuildable here.
+        tests: [not_null]
+      - name: last_seen
+        tests: [not_null]
+      - name: total_listens
+        tests: [not_null]
+      - name: active_days
+        description: 'Distinct dates with at least one listen -- days, not listens.'
+        tests: [not_null]
+
+  - name: rpt_retention_rolling
+    description: >
+      Week-over-week rolling retention: of the users active in week W, the share
+      active again in W+1. Needs no birth event, so unlike a cohort chart it is
+      immune to the censoring above.
+    columns:
+      - name: week_start
+        tests: [not_null, unique]
+      - name: active_users
+        tests: [not_null]
+      - name: retention_rate
+        description: >
+          NULL -- never 0 -- when the successor week is not fully observed. The
+          newest week has no successor at all, and the week before it would
+          otherwise be retained into a partial week and read far below the
+          truth while looking entirely plausible. Not tested for not_null:
+          those nulls are the point.
+
+  - name: rpt_artist_loyalty
+    description: >
+      Repeat-listener ratio per artist: of everyone who played this artist,
+      the share who came back for a second play. Artists below
+      intel_loyalty_min_listeners distinct listeners are excluded -- a
+      one-listener artist scores exactly 0.0 or 1.0 by construction.
+    columns:
+      - name: artist_name
+        tests: [not_null, unique]
+      - name: distinct_listeners
+        description: 'Counts (source, user_id) pairs; the same person on two services counts twice.'
+        tests: [not_null]
+      - name: repeat_listener_ratio
+        tests: [not_null]
+
+  - name: rpt_discovery
+    description: >
+      Per-date count of first-ever listens of an artist by a user, and the share
+      of that day's plays that were discoveries. Windowed to intel_window_days.
+      The censoring above inflates the LEVEL near the start of the window --
+      early on, almost every artist looks new to almost every user -- so this
+      supports shape within a run, not comparison of levels across runs.
+    columns:
+      - name: listened_date
+        tests: [not_null, unique]
+      - name: discoveries
+        tests: [not_null]
+      - name: plays
+        tests: [not_null]
+      - name: discovery_rate
+        tests: [not_null]
+
+  - name: dim_artist_genre
+    description: >
+      Artist -> genre from the Last.fm backfill, one row per artist. Exists to
+      get genre into Postgres for the Copilot's cross-scope recommendation,
+      which needs the genre of artists the user has never played. Joined on
+      free-text artist_name everywhere: ListenBrainz MBID coverage is 0.02%.
+    columns:
+      - name: artist_name
+        data_tests: [unique, not_null]
+      - name: artist_genre
+        data_tests: [not_null]

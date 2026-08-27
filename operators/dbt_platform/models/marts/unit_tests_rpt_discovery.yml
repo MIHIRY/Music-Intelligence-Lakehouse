@@ -1,0 +1,56 @@
+version: 2
+
+unit_tests:
+
+  - name: test_only_the_first_listen_of_an_artist_is_a_discovery
+    model: rpt_discovery
+    given:
+      - input: ref('unified_listen_events')
+        rows:
+          - {source: 'listenbrainz', user_id: 'u1', artist_name: 'A', listened_at: '2026-01-01 10:00:00', listened_date: '2026-01-01'}
+          - {source: 'listenbrainz', user_id: 'u1', artist_name: 'A', listened_at: '2026-01-02 10:00:00', listened_date: '2026-01-02'}
+    expect:
+      rows:
+        - {listened_date: '2026-01-01', discoveries: 1, plays: 1, discovery_rate: 1.0}
+        - {listened_date: '2026-01-02', discoveries: 0, plays: 1, discovery_rate: 0.0}
+
+  - name: test_two_users_discovering_the_same_artist_are_two_discoveries
+    # Discovery is per (user, artist), not per artist. A globally old artist is
+    # still a discovery for someone hearing it for the first time.
+    model: rpt_discovery
+    given:
+      - input: ref('unified_listen_events')
+        rows:
+          - {source: 'listenbrainz', user_id: 'u1', artist_name: 'A', listened_at: '2026-01-01 10:00:00', listened_date: '2026-01-01'}
+          - {source: 'listenbrainz', user_id: 'u2', artist_name: 'A', listened_at: '2026-01-01 11:00:00', listened_date: '2026-01-01'}
+    expect:
+      rows:
+        - {listened_date: '2026-01-01', discoveries: 2, plays: 2, discovery_rate: 1.0}
+
+  - name: test_discovery_rate_is_discoveries_over_plays
+    model: rpt_discovery
+    given:
+      - input: ref('unified_listen_events')
+        rows:
+          - {source: 'listenbrainz', user_id: 'u1', artist_name: 'A', listened_at: '2026-01-01 10:00:00', listened_date: '2026-01-01'}
+          - {source: 'listenbrainz', user_id: 'u1', artist_name: 'B', listened_at: '2026-01-01 11:00:00', listened_date: '2026-01-01'}
+          - {source: 'listenbrainz', user_id: 'u1', artist_name: 'A', listened_at: '2026-01-01 12:00:00', listened_date: '2026-01-01'}
+          - {source: 'listenbrainz', user_id: 'u1', artist_name: 'A', listened_at: '2026-01-01 13:00:00', listened_date: '2026-01-01'}
+    expect:
+      rows:
+        - {listened_date: '2026-01-01', discoveries: 2, plays: 4, discovery_rate: 0.5}
+
+  - name: test_a_discovery_lands_on_the_date_of_the_first_listen
+    # The artist is first heard on the 1st and replayed on the 3rd, and the
+    # rows arrive newest-first. The discovery belongs to the 1st; the 3rd gets
+    # a play and no discovery.
+    model: rpt_discovery
+    given:
+      - input: ref('unified_listen_events')
+        rows:
+          - {source: 'listenbrainz', user_id: 'u1', artist_name: 'A', listened_at: '2026-01-03 10:00:00', listened_date: '2026-01-03'}
+          - {source: 'listenbrainz', user_id: 'u1', artist_name: 'A', listened_at: '2026-01-01 10:00:00', listened_date: '2026-01-01'}
+    expect:
+      rows:
+        - {listened_date: '2026-01-01', discoveries: 1, plays: 1, discovery_rate: 1.0}
+        - {listened_date: '2026-01-03', discoveries: 0, plays: 1, discovery_rate: 0.0}

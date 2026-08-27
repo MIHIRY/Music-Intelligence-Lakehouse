@@ -1,0 +1,64 @@
+version: 2
+
+unit_tests:
+
+  - name: test_single_listener_who_repeats_scores_one
+    model: rpt_artist_loyalty
+    overrides:
+      vars:
+        intel_loyalty_min_listeners: 1
+    given:
+      - input: ref('unified_listen_events')
+        rows:
+          - {source: 'listenbrainz', user_id: 'u1', artist_name: 'A', listened_at: '2026-01-01 10:00:00', track_name: 't1'}
+          - {source: 'listenbrainz', user_id: 'u1', artist_name: 'A', listened_at: '2026-01-02 10:00:00', track_name: 't2'}
+    expect:
+      rows:
+        - {artist_name: 'A', distinct_listeners: 1, repeat_listeners: 1, repeat_listener_ratio: 1.0, total_plays: 2}
+
+  - name: test_one_repeat_listener_out_of_two_scores_half
+    model: rpt_artist_loyalty
+    overrides:
+      vars:
+        intel_loyalty_min_listeners: 1
+    given:
+      - input: ref('unified_listen_events')
+        rows:
+          - {source: 'listenbrainz', user_id: 'u1', artist_name: 'A', listened_at: '2026-01-01 10:00:00', track_name: 't1'}
+          - {source: 'listenbrainz', user_id: 'u1', artist_name: 'A', listened_at: '2026-01-02 10:00:00', track_name: 't2'}
+          - {source: 'listenbrainz', user_id: 'u2', artist_name: 'A', listened_at: '2026-01-01 10:00:00', track_name: 't1'}
+    expect:
+      rows:
+        - {artist_name: 'A', distinct_listeners: 2, repeat_listeners: 1, repeat_listener_ratio: 0.5, total_plays: 3}
+
+  - name: test_artist_below_the_listener_floor_is_excluded
+    # With the floor at 2, artist B's single listener cannot produce a
+    # meaningful ratio -- it is 0.0 or 1.0 by construction and would dominate
+    # any ranking. Same reason radar_min_plays exists.
+    model: rpt_artist_loyalty
+    overrides:
+      vars:
+        intel_loyalty_min_listeners: 2
+    given:
+      - input: ref('unified_listen_events')
+        rows:
+          - {source: 'listenbrainz', user_id: 'u1', artist_name: 'A', listened_at: '2026-01-01 10:00:00', track_name: 't1'}
+          - {source: 'listenbrainz', user_id: 'u2', artist_name: 'A', listened_at: '2026-01-01 10:00:00', track_name: 't1'}
+          - {source: 'listenbrainz', user_id: 'u3', artist_name: 'B', listened_at: '2026-01-01 10:00:00', track_name: 't2'}
+    expect:
+      rows:
+        - {artist_name: 'A', distinct_listeners: 2}
+
+  - name: test_the_same_user_id_on_two_sources_is_two_listeners
+    model: rpt_artist_loyalty
+    overrides:
+      vars:
+        intel_loyalty_min_listeners: 1
+    given:
+      - input: ref('unified_listen_events')
+        rows:
+          - {source: 'listenbrainz', user_id: 'me', artist_name: 'A', listened_at: '2026-01-01 10:00:00', track_name: 't1'}
+          - {source: 'spotify', user_id: 'me', artist_name: 'A', listened_at: '2026-01-01 11:00:00', track_name: 't2'}
+    expect:
+      rows:
+        - {artist_name: 'A', distinct_listeners: 2, repeat_listeners: 0, repeat_listener_ratio: 0.0, total_plays: 2}

@@ -1,0 +1,191 @@
+version: 2
+
+# The personal lane: one person, WITH playback detail.
+#
+# Distinct from models/marts/ (everyone, play counts only) in two ways that
+# matter for anything reading these tables:
+#
+#   * Timestamps come in both flavours. listened_at is naive UTC, matching the
+#     rest of the project; listened_at_local is derived PER ROW from
+#     conn_country, and it is the one to group by for any hour-of-day,
+#     day-of-week or monthly question. The history spans India (2020-2023) and
+#     the US (2024), so a single fixed zone is wrong for most of it.
+#   * Coverage is not uniform. Playback detail -- ms_played, completion, skip
+#     reason, device context -- exists ONLY for 2020-12-11 to 2024-10-19, the
+#     span of the Extended Streaming History export. Outside it, the hourly
+#     Spotify API pipeline records that a play happened and nothing more.
+#     has_playback_detail marks which is which, and every rate in this lane is
+#     computed over the detailed rows alone.
+
+models:
+
+  - name: stg_spotify_history
+    description: >
+      The Extended Streaming History export, cleaned. Grain:
+      (listened_at, track_id, ms_played). Measured 15,863 rows from 15,891 raw
+      records -- 24 podcast rows dropped, 4 cross-file duplicates deduped.
+    columns:
+      - name: listened_at
+        description: 'Play start, naive UTC.'
+        data_tests: [not_null]
+      - name: listened_at_local
+        description: 'Play start in the local zone implied by conn_country. Group by THIS for hour-of-day.'
+        data_tests: [not_null]
+      - name: local_timezone
+        description: 'IANA region name the local time was derived with. UTC where conn_country is unmapped.'
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['Asia/Kolkata', 'America/Chicago', 'Asia/Dubai', 'Asia/Tokyo', 'UTC']
+      - name: track_id
+        description: 'Bare Spotify id, extracted from spotify_track_uri.'
+        data_tests: [not_null]
+      - name: artist_name
+        data_tests: [not_null]
+      - name: ms_played
+        description: 'Milliseconds actually listened. The whole reason this lane exists.'
+        data_tests: [not_null]
+      - name: is_completed
+        description: >
+          reason_end = 'trackdone'. NOT the export's own `skipped` flag, which
+          disagrees on 3,505 of 15,863 rows and is not authoritative here.
+        data_tests: [not_null]
+      - name: reason_end
+        description: 'How playback ended. Only trackdone means completed.'
+        data_tests: [not_null]
+      - name: platform_family
+        description: 'Device family, lowercased. 99.7% android in this export.'
+
+  - name: fct_personal_plays
+    description: >
+      The personal listening fact, one row per play. Grain:
+      (listened_at, track_id, ms_played). Union of the export (inside its span)
+      and the hourly API pipeline (outside it) -- see the model header for why
+      the cut-over is a span comparison rather than a dedup.
+    columns:
+      - name: listened_at
+        data_tests: [not_null]
+      - name: artist_name
+        data_tests: [not_null]
+      - name: source
+        description: >
+          'extended_history' for export rows; for API rows the value is carried
+          from the column and may be 'spotify' OR 'lastfm-api' -- the personal
+          table holds historical Last.fm backfill rows too.
+        data_tests: [not_null]
+      - name: has_playback_detail
+        description: >
+          True only for export rows. Filter on it before averaging any rate or
+          summing minutes; API rows carry nulls that would otherwise be
+          averaged over.
+        data_tests: [not_null]
+      - name: minutes_played
+        description: 'ms_played / 60000. NULL where has_playback_detail is false -- never a fake zero.'
+      - name: artist_genre
+        description: >
+          Resolved by artist NAME (the export has no artist_id): Last.fm dim
+          first, Spotify API dim as fallback. Measured ~75% of plays
+          attributed; the unresolved tail is mostly Telugu and Hindi film
+          artists.
+
+  - name: rpt_personal_track_quality
+    description: >
+      Skip, completion and playlist-quality verdict per track. Grain: track_id.
+      Reads only rows with playback detail.
+    columns:
+      - name: track_id
+        data_tests: [unique, not_null]
+      - name: plays
+        data_tests: [not_null]
+      - name: completion_rate
+        description: 'Share of plays reaching trackdone. Baseline across the whole export is 0.166.'
+        data_tests: [not_null]
+      - name: skip_rate
+        description: >
+          Share ending in fwdbtn specifically -- active rejection. Deliberately
+          narrower than abandon_rate, which also counts endplay and logout.
+          A logout is the app closing, not a judgement of the track.
+        data_tests: [not_null]
+      - name: is_saved
+        description: 'In Liked Songs. A high abandon rate here is a playlist defect, not just taste.'
+        data_tests: [not_null]
+      - name: verdict
+        description: >
+          keep / review / drop / insufficient_data. Abstains below
+          personal_min_plays_for_verdict plays, because at one play the
+          completion rate is 0.0 or 1.0 by construction.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['keep', 'review', 'drop', 'insufficient_data']
+
+  - name: rpt_personal_context
+    description: >
+      Completion by playback context. Grain:
+      (reason_start, platform_family, offline).
+
+      READ THE MODEL HEADER BEFORE CHARTING THIS. shuffle (31 plays),
+      incognito_mode (50) and non-android platforms (48) are near-constant in
+      this export and are carried as counts rather than grain columns for that
+      reason. reason_start is the axis with real signal: completion runs from
+      6.6% on fwdbtn to 34.5% on trackdone.
+    columns:
+      - name: reason_start
+        data_tests: [not_null]
+      - name: plays
+        data_tests: [not_null]
+      - name: completion_rate
+        data_tests: [not_null]
+      - name: share_of_plays
+        description: 'Share of all detailed plays, so a rate on 17 plays is visibly not a rate on 6,598.'
+        data_tests: [not_null]
+
+  - name: fct_personal_sessions
+    description: >
+      Listening sessions. Grain: session_seq. A gap STRICTLY GREATER THAN
+      intel_session_gap_minutes opens a new session, so exactly 30:00 stays
+      inside one -- the same rule as the platform's fct_sessions, sharing the
+      same var.
+    columns:
+      - name: session_seq
+        data_tests: [unique, not_null]
+      - name: session_start
+        data_tests: [not_null]
+      - name: minutes_played
+        description: >
+          Time actually listened. NULL for a session made entirely of API rows.
+          Not the same as span_minutes, which is wall-clock first play to last.
+      - name: span_minutes
+        data_tests: [not_null]
+      - name: start_hour_local
+        description: 'Hour of the LOCAL day the session opened. The heatmap axis.'
+        data_tests: [not_null]
+      - name: start_day_of_week
+        description: '0 = Sunday, matching the hourly project''s rpt_hour_of_week.'
+        data_tests: [not_null]
+
+  - name: rpt_personal_timeline
+    description: >
+      Monthly artist rollup. Grain: (period_month, artist_name). Serves
+      Wrapped, the minutes dashboard, taste evolution and the discovery
+      timeline -- they are the same table read along different axes, so they
+      are not separate marts.
+    columns:
+      - name: period_month
+        description: 'Month bucket from LOCAL time. On UTC a 00:30 local play would land in the prior month.'
+        data_tests: [not_null]
+      - name: artist_name
+        data_tests: [not_null]
+      - name: artist_share_of_plays
+        description: 'Share of the month. Comparable across months in a way raw play counts are not.'
+        data_tests: [not_null]
+      - name: is_first_month
+        description: >
+          The month this artist was first heard, ever. Computed over all
+          history before any monthly grouping, so a return after a gap is not
+          re-counted as a discovery.
+        data_tests: [not_null]
+      - name: minutes_played
+        description: 'NULL for months outside the export span -- not zero.'

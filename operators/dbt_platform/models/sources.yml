@@ -41,3 +41,94 @@ sources:
           Slack bot has today. Its `source` column also distinguishes the
           existing Last.fm historical backfill rows from Spotify rows, so
           source must be carried through rather than hardcoded to 'spotify'.
+
+      - name: stg_genres
+        description: >
+          artist_id -> artist_genre from the Spotify API, one genre per artist
+          (main.py keeps only genres[0]). Used as the FALLBACK genre source for
+          the personal lane: the primary is the Last.fm silver.artists_genre
+          dim, which covers 75% of personal plays by name.
+      - name: stg_saved_tracks
+        description: >
+          The user's Liked Songs, full-refreshed hourly. Built by the personal
+          pipeline and, until the personal lane, consumed by nothing. It is
+          what makes rpt_personal_track_quality a playlist-quality report
+          rather than just a skip report.
+
+  # --- Personal lane (Phase A) -------------------------------------------
+  # The Spotify Extended Streaming History export: five per-year JSON files,
+  # ~15.9k audio plays spanning 2020-12-11 to 2024-10-19. It is the ONLY
+  # source of ms_played, reason_start/reason_end, shuffle, skipped, offline,
+  # platform and conn_country -- spotify_songs carries song_duration_ms (how
+  # long the track IS) but nothing about how much was actually played.
+  #
+  # Read straight from JSON rather than staged to Parquet first: it is 12MB of
+  # static history that never changes, so an ingest step would add a file to
+  # keep in sync for no gain. Measured: read_json_auto parses all five files
+  # cleanly. (The CLAUDE.md warning that read_json_auto "cannot parse these
+  # dumps" is about the ListenBrainz zstd dumps and their unknown
+  # brainzplayer_metadata key -- it does not apply here.)
+  #
+  # NOT gitignored by accident: the export carries ip_addr on every record.
+  - name: personal_history
+    description: 'Spotify Extended Streaming History export, read live from JSON'
+    tables:
+      - name: streaming_history
+        description: >
+          One row per stream event. The per-year files OVERLAP at year
+          boundaries (the 2022 file starts 2021-12-17), so 4 byte-identical
+          duplicates cross files and stg_spotify_history dedups them. Also
+          carries 24 podcast rows (episode_name not null) with no track uri.
+        meta:
+          # env_var is called directly here, not via a dbt_project.yml var --
+          # see the note on silver.listens above for why nesting breaks.
+          external_location: "read_json_auto('{{ env_var('SPOTIFY_HISTORY_DIR', '/opt/airflow/dags/spotify/history') }}/Streaming_History_Audio_*.json', union_by_name=true)"
+        # Declared explicitly, and NOT just as documentation: dbt unit tests
+        # infer their input schema by introspecting the relation, which is
+        # impossible for a read_json_auto() external location -- without this
+        # block every unit test on stg_spotify_history fails to compile with
+        # "the relation doesn't exist". Types match what read_json_auto infers.
+        #
+        # ip_addr and offline_timestamp exist in the files and are deliberately
+        # absent here: the staging model drops them, and nothing should make it
+        # easy to pull ip_addr into the warehouse.
+        columns:
+          - name: ts
+            data_type: timestamp
+            description: 'Play start, naive UTC. NOT listened_at -- that is this project''s name for it.'
+          - name: ms_played
+            data_type: bigint
+            description: 'Milliseconds actually listened. The column spotify_songs has no equivalent of.'
+          - name: conn_country
+            data_type: varchar
+            description: 'ISO country of the connection. Drives the per-row local timezone.'
+          - name: platform
+            data_type: varchar
+            description: 'Full device string, e.g. "Android OS 10 API 29 (OnePlus, GM1901)".'
+          - name: spotify_track_uri
+            data_type: varchar
+            description: 'spotify:track:<id>. Null on podcast and audiobook rows.'
+          - name: master_metadata_track_name
+            data_type: varchar
+          - name: master_metadata_album_artist_name
+            data_type: varchar
+          - name: master_metadata_album_album_name
+            data_type: varchar
+          - name: episode_name
+            data_type: varchar
+            description: 'Non-null marks a podcast row; the staging model filters those out.'
+          - name: reason_start
+            data_type: varchar
+            description: 'How playback began: clickrow, fwdbtn, trackdone, appload, playbtn, backbtn.'
+          - name: reason_end
+            data_type: varchar
+            description: 'How it ended. trackdone is the ONLY value that means completed.'
+          - name: shuffle
+            data_type: boolean
+          - name: skipped
+            data_type: boolean
+            description: 'Spotify''s own flag. Disagrees with reason_end on 3,505 rows; not authoritative here.'
+          - name: offline
+            data_type: boolean
+          - name: incognito_mode
+            data_type: boolean

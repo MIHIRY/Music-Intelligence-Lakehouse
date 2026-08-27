@@ -10,9 +10,29 @@ platform:
     dev:
       type: duckdb
       path: "{{ env_var('LB_DUCKDB_PATH', '/opt/airflow/dags/spotify/platform/platform.duckdb') }}"
-      threads: 4
+      # ONE THREAD, DELIBERATELY. NOT a conservatism knob -- raising it
+      # reintroduces a measured out-of-memory failure.
+      #
+      # DuckDB is one embedded process with ONE memory_limit. dbt threads do not
+      # each get their own budget: N concurrent models share the same 6GB, so
+      # peak demand scales with N while the ceiling does not. Phase 3 widened
+      # the DAG from one heavy child of unified_listen_events to six, and at
+      # threads: 4 dbt co-scheduled fct_sessions (sorts the whole ~141M-row
+      # fact) alongside fct_artist_daily (aggregates it) plus two more. Measured
+      # 2026-08-25: four models died with "Out of Memory Error (5.5 GiB/5.5 GiB
+      # used)". The same build at threads: 1 passed 47/47.
+      #
+      # Losing dbt-level parallelism costs little: DuckDB already parallelises
+      # each query across all cores, and two models dominate this project's
+      # runtime anyway (fct_sessions ~10-24 min, everything else under ~2 min).
+      threads: 1
       extensions:
         - postgres
+        # icu autoloads on a networked machine, but the Airflow container may
+        # have no egress. The personal lane converts each play to local time
+        # from conn_country, and `AT TIME ZONE '<region>'` is ICU-only -- an
+        # autoload failure there would break the build, not degrade it.
+        - icu
       settings:
         # Pinned so nothing in this project depends on the host's zone.
         # listened_at is naive UTC everywhere, but any accidental TIMESTAMPTZ
@@ -21,9 +41,25 @@ platform:
         # listens on the wrong day on a non-UTC machine.
         TimeZone: "UTC"
         # Sessionisation in Phase 3 sorts the whole fact by (user_id,
-        # listened_at); give it somewhere to spill before it needs to.
+        # listened_at); it needs headroom and somewhere to spill.
         memory_limit: "{{ env_var('LB_DUCKDB_MEMORY_LIMIT', '6GB') }}"
-        temp_directory: "{{ env_var('LB_DUCKDB_TEMP_DIR', '/opt/airflow/dags/spotify/platform/tmp') }}"
+        # temp_directory IS DELIBERATELY NOT SET. It looks like an omission; it
+        # is not.
+        #
+        # dbt-duckdb replays every entry of this `settings:` block on each
+        # cursor initialisation. DuckDB refuses to switch the temp directory
+        # once it has actually been used -- "Not implemented Error: Cannot
+        # switch temporary directory after the current one has been used" --
+        # so any value here that differs from the one already in force raises
+        # as soon as a query has spilled. Measured 2026-08-26: setting it broke
+        # the build immediately after the first spilling model, and a forced
+        # spill reproduces the DuckDB error directly.
+        #
+        # The default for a persistent database is "<dbfile>.tmp", which is the
+        # same directory as the database file and therefore the same volume the
+        # explicit setting was aiming at. Nothing is lost by leaving it alone.
+        # To put spill on a DIFFERENT volume it must be passed at connection
+        # time, not through this block.
       attach:
         # The personal Spotify history is read live from Postgres rather than
         # exported to Parquet: it is ~10k rows, and a derived copy would drift

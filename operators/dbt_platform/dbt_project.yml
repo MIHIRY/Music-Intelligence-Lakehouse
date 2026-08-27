@@ -51,6 +51,35 @@ vars:
                                    # play look like a massive outlier
   radar_anomaly_z_threshold: 3
 
+  # --- Phase 3 Intelligence ---
+  # Gap that opens a new session. STRICTLY GREATER THAN this many minutes, so a
+  # gap of exactly 30:00 stays inside one session. Pinned by unit test
+  # test_gap_of_exactly_30_minutes_stays_in_one_session -- `>` vs `>=` changes
+  # session counts on real data and nothing downstream would look wrong if it
+  # silently flipped.
+  intel_session_gap_minutes: 30
+  # Observation window for the Intelligence reports, anchored to
+  # max(listened_date) -- never current_date. 30 days is what the incremental
+  # dumps actually cover densely; older dates hold only a thin backfill tail
+  # (~50k plays/day against ~1.2M inside the window) and would drag every rate
+  # toward an artefact of ingestion.
+  intel_window_days: 30
+  # Artists below this many distinct listeners are dropped from loyalty. A
+  # one-listener artist scores exactly 0.0 or 1.0 by construction, and there
+  # are millions of them.
+  intel_loyalty_min_listeners: 5
+
+  # --- Personal lane (Phase A) ---
+  # Minimum plays before a track earns a keep/drop verdict. Below this,
+  # completion rate is noise: one play that ended in a skip reads as 0.0.
+  personal_min_plays_for_verdict: 5
+  # A track is worth keeping if it clears this completion rate. Calibrated
+  # against the export, where only 16.6% of ALL plays reach 'trackdone' --
+  # this is a high bar relative to that baseline, deliberately.
+  personal_keep_completion_rate: 0.30
+  # Below this it is a drop candidate. The band between the two is 'review'.
+  personal_drop_completion_rate: 0.10
+
   exported_marts:
     - name: fct_artist_daily
       # Measured: the unwindowed table grows ~1.5M rows per dump and would
@@ -68,6 +97,36 @@ vars:
     # No `where`: one row per artist, no listened_date to filter on, and the
     # whole point is history older than any window.
     - name: rpt_artist_lifecycle
+    # --- Phase 3 Intelligence ---
+    # These MUST be here. Nothing reads the DuckDB file -- Superset and the
+    # Slack bot only ever see the Postgres marts -- so a Phase 3 model missing
+    # from this list is built and tested nightly and then reachable by nobody.
+    #
+    # All four are small: dim_users is one row per user (~37k), the three rpt_*
+    # are one row per week / per artist / per date.
+    - name: dim_users
+    - name: rpt_retention_rolling
+    - name: rpt_artist_loyalty
+    - name: rpt_discovery
+    # Genre in Postgres. Small (~40k rows) and it is what lets the Copilot
+    # answer "trending artists in the genres I like" -- that needs the genre of
+    # artists the user has never played, which no other exported mart carries.
+    - name: dim_artist_genre
+    # fct_sessions is deliberately NOT exported, for the same reason
+    # unified_listen_events is not: it is a FACT, ~7.9M rows and growing with
+    # every dump, and this list is aggregates only. Phase 4 should read it
+    # inside DuckDB and export the aggregate, not ship the fact to Postgres.
+
+  # Personal lane marts -> pg.spotify_analytics. A SEPARATE list from
+  # exported_marts because they land in a different schema, and because the
+  # size argument that governs that one does not apply here: the largest is
+  # ~16k rows, so everything ships unwindowed, fact included.
+  personal_marts:
+    - name: fct_personal_plays
+    - name: fct_personal_sessions
+    - name: rpt_personal_track_quality
+    - name: rpt_personal_context
+    - name: rpt_personal_timeline
 
 models:
   dbt_platform:
@@ -79,3 +138,9 @@ models:
       +schema: staging
     marts:
       +schema: gold
+    # The personal lane. Separate schema so Superset and the Slack bot can
+    # tell "one person, with playback detail" from "everyone, play counts
+    # only" without reading a column -- and so the hourly project's
+    # analytical/reporting schemas are never touched.
+    personal:
+      +schema: spotify_analytics

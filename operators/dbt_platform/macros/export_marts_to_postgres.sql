@@ -14,9 +14,14 @@
   one transaction, so re-running a day replaces the marts rather than
   duplicating rows, and readers never observe a missing table.
 #}
-{% macro export_marts_to_postgres(schema='gold') %}
+{% macro export_marts_to_postgres(schema='gold', marts_var='exported_marts') %}
 
-    {% set marts = var('exported_marts') %}
+    {#
+      marts_var, not a hardcoded var name: the personal lane exports a
+      different list into a different schema (spotify_analytics), and one
+      run-operation cannot write two schemas. The DAG calls this twice.
+    #}
+    {% set marts = var(marts_var) %}
 
     {{ log("Exporting " ~ marts | length ~ " mart(s) to pg." ~ schema, info=True) }}
 

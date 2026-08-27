@@ -10,6 +10,10 @@ dev_script.py
 references.md
 spotify.drawio
 **/extended_streaming_history/
+# Spotify's own export uses this exact name, with a space, and carries
+# ip_addr on every record. The pattern above does not match it.
+Spotify Extended Streaming History/
+Streaming_History_*.json
 backfill_extended_streaming_history.py
 tests.ipynb
 operators/venv/

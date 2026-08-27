@@ -1,0 +1,98 @@
+version: 2
+
+# Session-boundary semantics, pinned. These are the six cases plan.md names,
+# plus one for the source split.
+#
+# The threshold is "gap STRICTLY GREATER THAN 30 minutes opens a session", so a
+# gap of exactly 30:00 stays inside one session. That choice is arbitrary but it
+# has to be pinned somewhere a reader can find it, because > and >= differ on
+# real data and nothing downstream would look wrong if it silently flipped.
+unit_tests:
+
+  - name: test_gap_of_exactly_30_minutes_stays_in_one_session
+    model: fct_sessions
+    given:
+      - input: ref('unified_listen_events')
+        rows:
+          - {source: 'listenbrainz', user_id: 'u1', listened_at: '2026-01-01 10:00:00', recording_msid: 'a', artist_name: 'A', track_name: 't1'}
+          - {source: 'listenbrainz', user_id: 'u1', listened_at: '2026-01-01 10:30:00', recording_msid: 'b', artist_name: 'A', track_name: 't2'}
+    expect:
+      rows:
+        - {session_id: 'listenbrainz|u1|1', listen_count: 2, session_start: '2026-01-01 10:00:00', session_end: '2026-01-01 10:30:00', duration_minutes: 30}
+
+  - name: test_gap_greater_than_30_minutes_opens_a_new_session
+    model: fct_sessions
+    given:
+      - input: ref('unified_listen_events')
+        rows:
+          - {source: 'listenbrainz', user_id: 'u1', listened_at: '2026-01-01 10:00:00', recording_msid: 'a', artist_name: 'A', track_name: 't1'}
+          - {source: 'listenbrainz', user_id: 'u1', listened_at: '2026-01-01 10:30:01', recording_msid: 'b', artist_name: 'A', track_name: 't2'}
+    expect:
+      rows:
+        - {session_id: 'listenbrainz|u1|1', listen_count: 1, session_start: '2026-01-01 10:00:00', session_end: '2026-01-01 10:00:00', duration_minutes: 0}
+        - {session_id: 'listenbrainz|u1|2', listen_count: 1, session_start: '2026-01-01 10:30:01', session_end: '2026-01-01 10:30:01', duration_minutes: 0}
+
+  - name: test_first_listen_of_a_user_opens_a_session
+    model: fct_sessions
+    given:
+      - input: ref('unified_listen_events')
+        rows:
+          - {source: 'listenbrainz', user_id: 'u1', listened_at: '2026-01-01 10:00:00', recording_msid: 'a', artist_name: 'A', track_name: 't1'}
+    expect:
+      rows:
+        - {session_id: 'listenbrainz|u1|1', listen_count: 1, session_start: '2026-01-01 10:00:00', session_end: '2026-01-01 10:00:00', duration_minutes: 0}
+
+  - name: test_sessions_do_not_bleed_across_users
+    # u2's listen falls between u1's two. Without partition by user_id it would
+    # either split u1's session or absorb u2 into it.
+    model: fct_sessions
+    given:
+      - input: ref('unified_listen_events')
+        rows:
+          - {source: 'listenbrainz', user_id: 'u1', listened_at: '2026-01-01 10:00:00', recording_msid: 'a', artist_name: 'A', track_name: 't1'}
+          - {source: 'listenbrainz', user_id: 'u2', listened_at: '2026-01-01 10:05:00', recording_msid: 'b', artist_name: 'B', track_name: 't2'}
+          - {source: 'listenbrainz', user_id: 'u1', listened_at: '2026-01-01 10:10:00', recording_msid: 'c', artist_name: 'A', track_name: 't3'}
+    expect:
+      rows:
+        - {session_id: 'listenbrainz|u1|1', user_id: 'u1', listen_count: 2, session_start: '2026-01-01 10:00:00', session_end: '2026-01-01 10:10:00', duration_minutes: 10}
+        - {session_id: 'listenbrainz|u2|1', user_id: 'u2', listen_count: 1, session_start: '2026-01-01 10:05:00', session_end: '2026-01-01 10:05:00', duration_minutes: 0}
+
+  - name: test_long_inactivity_gap_opens_a_new_session
+    model: fct_sessions
+    given:
+      - input: ref('unified_listen_events')
+        rows:
+          - {source: 'listenbrainz', user_id: 'u1', listened_at: '2026-01-01 10:00:00', recording_msid: 'a', artist_name: 'A', track_name: 't1'}
+          - {source: 'listenbrainz', user_id: 'u1', listened_at: '2026-01-04 09:00:00', recording_msid: 'b', artist_name: 'A', track_name: 't2'}
+    expect:
+      rows:
+        - {session_id: 'listenbrainz|u1|1', listen_count: 1, session_start: '2026-01-01 10:00:00', session_end: '2026-01-01 10:00:00', duration_minutes: 0}
+        - {session_id: 'listenbrainz|u1|2', listen_count: 1, session_start: '2026-01-04 09:00:00', session_end: '2026-01-04 09:00:00', duration_minutes: 0}
+
+  - name: test_out_of_order_input_rows_still_session_correctly
+    # Parquet row order is not listen order. The model must sort, not trust input.
+    model: fct_sessions
+    given:
+      - input: ref('unified_listen_events')
+        rows:
+          - {source: 'listenbrainz', user_id: 'u1', listened_at: '2026-01-01 10:20:00', recording_msid: 'c', artist_name: 'A', track_name: 't3'}
+          - {source: 'listenbrainz', user_id: 'u1', listened_at: '2026-01-01 10:00:00', recording_msid: 'a', artist_name: 'A', track_name: 't1'}
+          - {source: 'listenbrainz', user_id: 'u1', listened_at: '2026-01-01 10:10:00', recording_msid: 'b', artist_name: 'A', track_name: 't2'}
+    expect:
+      rows:
+        - {session_id: 'listenbrainz|u1|1', listen_count: 3, session_start: '2026-01-01 10:00:00', session_end: '2026-01-01 10:20:00', duration_minutes: 20}
+
+  - name: test_same_user_id_on_two_sources_does_not_merge
+    # user_id is a ListenBrainz username on one side and the constant 'me' on
+    # the other; nothing stops a real LB user being named 'me'. Partitioning on
+    # user_id alone would splice two people's listening into one session.
+    model: fct_sessions
+    given:
+      - input: ref('unified_listen_events')
+        rows:
+          - {source: 'listenbrainz', user_id: 'me', listened_at: '2026-01-01 10:00:00', recording_msid: 'a', artist_name: 'A', track_name: 't1'}
+          - {source: 'spotify', user_id: 'me', listened_at: '2026-01-01 10:05:00', recording_msid: 'b', artist_name: 'B', track_name: 't2'}
+    expect:
+      rows:
+        - {session_id: 'listenbrainz|me|1', source: 'listenbrainz', listen_count: 1, session_start: '2026-01-01 10:00:00', session_end: '2026-01-01 10:00:00', duration_minutes: 0}
+        - {session_id: 'spotify|me|1', source: 'spotify', listen_count: 1, session_start: '2026-01-01 10:05:00', session_end: '2026-01-01 10:05:00', duration_minutes: 0}

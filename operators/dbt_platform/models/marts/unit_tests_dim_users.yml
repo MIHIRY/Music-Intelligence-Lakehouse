@@ -1,0 +1,55 @@
+version: 2
+
+unit_tests:
+
+  - name: test_active_days_counts_days_not_listens
+    # Three listens on one day is ONE active day. Counting rows here would make
+    # every heavy-listening day look like a streak.
+    model: dim_users
+    given:
+      - input: ref('unified_listen_events')
+        rows:
+          - {source: 'listenbrainz', user_id: 'u1', listened_at: '2026-01-01 10:00:00', listened_date: '2026-01-01', artist_name: 'A', track_name: 't1'}
+          - {source: 'listenbrainz', user_id: 'u1', listened_at: '2026-01-01 11:00:00', listened_date: '2026-01-01', artist_name: 'A', track_name: 't2'}
+          - {source: 'listenbrainz', user_id: 'u1', listened_at: '2026-01-01 12:00:00', listened_date: '2026-01-01', artist_name: 'A', track_name: 't3'}
+          - {source: 'listenbrainz', user_id: 'u1', listened_at: '2026-01-05 12:00:00', listened_date: '2026-01-05', artist_name: 'A', track_name: 't4'}
+    expect:
+      rows:
+        - {user_id: 'u1', total_listens: 4, active_days: 2, distinct_artists: 1}
+
+  - name: test_distinct_artists_dedups_repeat_plays
+    model: dim_users
+    given:
+      - input: ref('unified_listen_events')
+        rows:
+          - {source: 'listenbrainz', user_id: 'u1', listened_at: '2026-01-01 10:00:00', listened_date: '2026-01-01', artist_name: 'A', track_name: 't1'}
+          - {source: 'listenbrainz', user_id: 'u1', listened_at: '2026-01-01 11:00:00', listened_date: '2026-01-01', artist_name: 'A', track_name: 't2'}
+          - {source: 'listenbrainz', user_id: 'u1', listened_at: '2026-01-01 12:00:00', listened_date: '2026-01-01', artist_name: 'B', track_name: 't3'}
+    expect:
+      rows:
+        - {user_id: 'u1', total_listens: 3, distinct_artists: 2}
+
+  - name: test_first_and_last_seen_span_the_whole_record
+    model: dim_users
+    given:
+      - input: ref('unified_listen_events')
+        rows:
+          - {source: 'listenbrainz', user_id: 'u1', listened_at: '2026-01-05 12:00:00', listened_date: '2026-01-05', artist_name: 'A', track_name: 't2'}
+          - {source: 'listenbrainz', user_id: 'u1', listened_at: '2026-01-01 10:00:00', listened_date: '2026-01-01', artist_name: 'A', track_name: 't1'}
+    expect:
+      rows:
+        - {user_id: 'u1', first_seen: '2026-01-01 10:00:00', last_seen: '2026-01-05 12:00:00'}
+
+  - name: test_same_user_id_on_two_sources_stays_two_rows
+    # Same collision fct_sessions guards. Grouping on user_id alone would merge
+    # a ListenBrainz user named 'me' into the personal history.
+    model: dim_users
+    given:
+      - input: ref('unified_listen_events')
+        rows:
+          - {source: 'listenbrainz', user_id: 'me', listened_at: '2026-01-01 10:00:00', listened_date: '2026-01-01', artist_name: 'A', track_name: 't1'}
+          - {source: 'spotify', user_id: 'me', listened_at: '2026-01-02 10:00:00', listened_date: '2026-01-02', artist_name: 'B', track_name: 't2'}
+    expect:
+      rows:
+        - {source: 'listenbrainz', user_id: 'me', total_listens: 1, first_seen: '2026-01-01 10:00:00'}
+        - {source: 'spotify', user_id: 'me', total_listens: 1, first_seen: '2026-01-02 10:00:00'}

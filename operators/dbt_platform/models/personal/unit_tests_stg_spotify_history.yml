@@ -1,0 +1,177 @@
+version: 2
+
+# The decisions in stg_spotify_history that would change every answer
+# downstream if they silently flipped, and that no data test could catch
+# because the result would still be internally consistent.
+#
+# WHY `format: sql` ON EVERY INPUT, unlike the marts' unit tests which use
+# plain dict rows: dbt builds a unit-test fixture by introspecting the input
+# relation for its column types. personal_history.streaming_history is a
+# read_json_auto() external location -- there is no relation to introspect, and
+# dict rows fail at compile time with "the relation doesn't exist". A SQL
+# fixture carries its own types. Declaring `columns:` on the source does not
+# help; that was tried.
+unit_tests:
+
+  # 1. COMPLETION IS reason_end, NOT THE `skipped` FLAG.
+  # They disagree on 3,505 of 15,863 real rows. Whichever is chosen the model
+  # looks healthy; only the answers change. Pinned in both directions.
+  - name: test_completion_follows_reason_end_not_the_skipped_flag
+    model: stg_spotify_history
+    given:
+      - input: source('personal_history', 'streaming_history')
+        format: sql
+        rows: |
+          -- skipped=true but the track ran to the end: NOT an abandon.
+          select timestamp '2022-01-01 10:00:00' as ts, 200000::bigint as ms_played,
+                 'US' as conn_country, 'android' as platform,
+                 'spotify:track:aaa' as spotify_track_uri,
+                 't1' as master_metadata_track_name, 'A' as master_metadata_album_artist_name,
+                 'al' as master_metadata_album_album_name,
+                 cast(null as varchar) as episode_name,
+                 'clickrow' as reason_start, 'trackdone' as reason_end,
+                 false as shuffle, true as skipped, false as offline, false as incognito_mode
+          union all
+          -- skipped=false but the user hit next: IS an abandon.
+          select timestamp '2022-01-01 11:00:00', 3000::bigint,
+                 'US', 'android', 'spotify:track:bbb', 't2', 'A', 'al',
+                 cast(null as varchar), 'clickrow', 'fwdbtn',
+                 false, false, false, false
+    expect:
+      rows:
+        - {track_id: 'aaa', is_completed: true,  spotify_skipped_flag: true}
+        - {track_id: 'bbb', is_completed: false, spotify_skipped_flag: false}
+
+  # 2. THE TIMEZONE MAP. 10,062 plays are Indian and 5,785 US, so a single
+  # fixed zone is wrong for most of the history either way. An unmapped country
+  # must fall back to UTC rather than borrow a neighbour's zone or the host's.
+  - name: test_local_time_is_derived_per_row_from_conn_country
+    model: stg_spotify_history
+    given:
+      - input: source('personal_history', 'streaming_history')
+        format: sql
+        rows: |
+          -- 18:30 UTC -> 00:00 the next day in Kolkata (+5:30).
+          select timestamp '2021-06-12 18:30:00' as ts, 1000::bigint as ms_played,
+                 'IN' as conn_country, 'android' as platform,
+                 'spotify:track:in1' as spotify_track_uri,
+                 't' as master_metadata_track_name, 'A' as master_metadata_album_artist_name,
+                 'al' as master_metadata_album_album_name,
+                 cast(null as varchar) as episode_name,
+                 'clickrow' as reason_start, 'fwdbtn' as reason_end,
+                 false as shuffle, false as skipped, false as offline, false as incognito_mode
+          union all
+          -- 18:30 UTC -> 13:30 in Chicago. A REGION name, not a fixed offset,
+          -- so this is CDT in June and CST in January.
+          select timestamp '2024-06-12 18:30:00', 1000::bigint,
+                 'US', 'android', 'spotify:track:us1', 't', 'A', 'al',
+                 cast(null as varchar), 'clickrow', 'fwdbtn',
+                 false, false, false, false
+          union all
+          -- Same instant in January: 12:30, one hour earlier than June. If
+          -- this ever equals 13:30 the mapping has been replaced by an offset.
+          select timestamp '2024-01-12 18:30:00', 1000::bigint,
+                 'US', 'android', 'spotify:track:us2', 't', 'A', 'al',
+                 cast(null as varchar), 'clickrow', 'fwdbtn',
+                 false, false, false, false
+          union all
+          -- Not in the map: must be UTC, unchanged, rather than a guess.
+          select timestamp '2024-06-12 18:30:00', 1000::bigint,
+                 'ZZ', 'android', 'spotify:track:zz1', 't', 'A', 'al',
+                 cast(null as varchar), 'clickrow', 'fwdbtn',
+                 false, false, false, false
+    expect:
+      rows:
+        - {track_id: 'in1', local_timezone: 'Asia/Kolkata',    listened_at_local: '2021-06-13 00:00:00'}
+        - {track_id: 'us1', local_timezone: 'America/Chicago', listened_at_local: '2024-06-12 13:30:00'}
+        - {track_id: 'us2', local_timezone: 'America/Chicago', listened_at_local: '2024-01-12 12:30:00'}
+        - {track_id: 'zz1', local_timezone: 'UTC',             listened_at_local: '2024-06-12 18:30:00'}
+
+  # 3. WHAT GETS DROPPED. Podcast rows have no artist and would land as a null
+  # bucket in every aggregate; the year files genuinely overlap, so a play can
+  # ship twice.
+  - name: test_podcasts_are_dropped_and_cross_file_duplicates_deduped
+    model: stg_spotify_history
+    given:
+      - input: source('personal_history', 'streaming_history')
+        format: sql
+        rows: |
+          -- A podcast episode: no track uri, must not survive.
+          select timestamp '2022-01-01 10:00:00' as ts, 500000::bigint as ms_played,
+                 'US' as conn_country, 'android' as platform,
+                 cast(null as varchar) as spotify_track_uri,
+                 cast(null as varchar) as master_metadata_track_name,
+                 cast(null as varchar) as master_metadata_album_artist_name,
+                 cast(null as varchar) as master_metadata_album_album_name,
+                 'Ep 1' as episode_name,
+                 'clickrow' as reason_start, 'trackdone' as reason_end,
+                 false as shuffle, false as skipped, false as offline, false as incognito_mode
+          union all
+          -- The same play, present in two year files.
+          select timestamp '2022-01-02 10:00:00', 200000::bigint,
+                 'US', 'android', 'spotify:track:dup', 't', 'A', 'al',
+                 cast(null as varchar), 'clickrow', 'trackdone',
+                 false, false, false, false
+          union all
+          select timestamp '2022-01-02 10:00:00', 200000::bigint,
+                 'US', 'android', 'spotify:track:dup', 't', 'A', 'al',
+                 cast(null as varchar), 'clickrow', 'trackdone',
+                 false, false, false, false
+    expect:
+      rows:
+        - {track_id: 'dup', ms_played: 200000}
+
+  # The counterpart to that dedup: two plays of one track in the same second
+  # are REAL when ms_played differs -- a sub-second false start, then the real
+  # play. Measured: 6 such pairs. Dropping ms_played from the dedup key would
+  # delete every one of them.
+  - name: test_a_false_start_and_a_real_play_in_one_second_both_survive
+    model: stg_spotify_history
+    given:
+      - input: source('personal_history', 'streaming_history')
+        format: sql
+        rows: |
+          select timestamp '2022-01-21 09:38:25' as ts, 0::bigint as ms_played,
+                 'IN' as conn_country, 'android' as platform,
+                 'spotify:track:same' as spotify_track_uri,
+                 't' as master_metadata_track_name, 'A' as master_metadata_album_artist_name,
+                 'al' as master_metadata_album_album_name,
+                 cast(null as varchar) as episode_name,
+                 'backbtn' as reason_start, 'fwdbtn' as reason_end,
+                 false as shuffle, false as skipped, false as offline, false as incognito_mode
+          union all
+          select timestamp '2022-01-21 09:38:25', 166028::bigint,
+                 'IN', 'android', 'spotify:track:same', 't', 'A', 'al',
+                 cast(null as varchar), 'clickrow', 'trackdone',
+                 false, false, false, false
+    expect:
+      rows:
+        - {track_id: 'same', ms_played: 0,      is_completed: false}
+        - {track_id: 'same', ms_played: 166028, is_completed: true}
+
+  # platform is a full device string; only the family is analytically useful,
+  # and it arrives in mixed case ("android" and "Android" both occur).
+  - name: test_platform_family_is_normalised_from_the_device_string
+    model: stg_spotify_history
+    given:
+      - input: source('personal_history', 'streaming_history')
+        format: sql
+        rows: |
+          select timestamp '2022-01-01 10:00:00' as ts, 1000::bigint as ms_played,
+                 'IN' as conn_country,
+                 'Android OS 10 API 29 (OnePlus, GM1901)' as platform,
+                 'spotify:track:p1' as spotify_track_uri,
+                 't' as master_metadata_track_name, 'A' as master_metadata_album_artist_name,
+                 'al' as master_metadata_album_album_name,
+                 cast(null as varchar) as episode_name,
+                 'clickrow' as reason_start, 'trackdone' as reason_end,
+                 false as shuffle, false as skipped, false as offline, false as incognito_mode
+          union all
+          select timestamp '2022-01-01 11:00:00', 1000::bigint,
+                 'IN', 'windows', 'spotify:track:p2', 't', 'A', 'al',
+                 cast(null as varchar), 'clickrow', 'trackdone',
+                 false, false, false, false
+    expect:
+      rows:
+        - {track_id: 'p1', platform_family: 'android'}
+        - {track_id: 'p2', platform_family: 'windows'}

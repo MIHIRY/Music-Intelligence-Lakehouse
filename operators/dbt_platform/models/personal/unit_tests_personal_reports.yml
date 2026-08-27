@@ -1,0 +1,327 @@
+version: 2
+
+unit_tests:
+
+  # --- rpt_personal_track_quality ---------------------------------------
+  #
+  # The verdict thresholds. Against a measured baseline where only 16.6% of
+  # ALL plays reach trackdone, >=30% is genuinely good and <10% genuinely bad.
+  # Every boundary is exercised, because >= vs > at either edge silently
+  # reclassifies tracks and nothing would look wrong.
+  - name: test_verdict_thresholds_including_both_boundaries
+    model: rpt_personal_track_quality
+    given:
+      - input: ref('fct_personal_plays')
+        format: sql
+        rows: |
+          select timestamp '2022-01-01 01:00:00' as listened_at, 'keep_edge' as track_id,
+                 't' as track_name, 'A' as artist_name, 'al' as album_name, 'rock' as artist_genre,
+                 60000::bigint as ms_played, 1.0 as minutes_played, true as is_completed,
+                 'trackdone' as reason_end, true as has_playback_detail,
+                 date '2022-01-01' as listened_date
+          union all
+          select timestamp '2022-01-01 01:01:00' as listened_at, 'keep_edge' as track_id,
+                 't' as track_name, 'A' as artist_name, 'al' as album_name, 'rock' as artist_genre,
+                 60000::bigint as ms_played, 1.0 as minutes_played, true as is_completed,
+                 'trackdone' as reason_end, true as has_playback_detail,
+                 date '2022-01-01' as listened_date
+          union all
+          select timestamp '2022-01-01 01:02:00' as listened_at, 'keep_edge' as track_id,
+                 't' as track_name, 'A' as artist_name, 'al' as album_name, 'rock' as artist_genre,
+                 60000::bigint as ms_played, 1.0 as minutes_played, true as is_completed,
+                 'trackdone' as reason_end, true as has_playback_detail,
+                 date '2022-01-01' as listened_date
+          union all
+          select timestamp '2022-01-01 01:03:00' as listened_at, 'keep_edge' as track_id,
+                 't' as track_name, 'A' as artist_name, 'al' as album_name, 'rock' as artist_genre,
+                 60000::bigint as ms_played, 1.0 as minutes_played, false as is_completed,
+                 'fwdbtn' as reason_end, true as has_playback_detail,
+                 date '2022-01-01' as listened_date
+          union all
+          select timestamp '2022-01-01 01:04:00' as listened_at, 'keep_edge' as track_id,
+                 't' as track_name, 'A' as artist_name, 'al' as album_name, 'rock' as artist_genre,
+                 60000::bigint as ms_played, 1.0 as minutes_played, false as is_completed,
+                 'fwdbtn' as reason_end, true as has_playback_detail,
+                 date '2022-01-01' as listened_date
+          union all
+          select timestamp '2022-01-01 01:05:00' as listened_at, 'keep_edge' as track_id,
+                 't' as track_name, 'A' as artist_name, 'al' as album_name, 'rock' as artist_genre,
+                 60000::bigint as ms_played, 1.0 as minutes_played, false as is_completed,
+                 'fwdbtn' as reason_end, true as has_playback_detail,
+                 date '2022-01-01' as listened_date
+          union all
+          select timestamp '2022-01-01 01:06:00' as listened_at, 'keep_edge' as track_id,
+                 't' as track_name, 'A' as artist_name, 'al' as album_name, 'rock' as artist_genre,
+                 60000::bigint as ms_played, 1.0 as minutes_played, false as is_completed,
+                 'fwdbtn' as reason_end, true as has_playback_detail,
+                 date '2022-01-01' as listened_date
+          union all
+          select timestamp '2022-01-01 01:07:00' as listened_at, 'keep_edge' as track_id,
+                 't' as track_name, 'A' as artist_name, 'al' as album_name, 'rock' as artist_genre,
+                 60000::bigint as ms_played, 1.0 as minutes_played, false as is_completed,
+                 'fwdbtn' as reason_end, true as has_playback_detail,
+                 date '2022-01-01' as listened_date
+          union all
+          select timestamp '2022-01-01 01:08:00' as listened_at, 'keep_edge' as track_id,
+                 't' as track_name, 'A' as artist_name, 'al' as album_name, 'rock' as artist_genre,
+                 60000::bigint as ms_played, 1.0 as minutes_played, false as is_completed,
+                 'fwdbtn' as reason_end, true as has_playback_detail,
+                 date '2022-01-01' as listened_date
+          union all
+          select timestamp '2022-01-01 01:09:00' as listened_at, 'keep_edge' as track_id,
+                 't' as track_name, 'A' as artist_name, 'al' as album_name, 'rock' as artist_genre,
+                 60000::bigint as ms_played, 1.0 as minutes_played, false as is_completed,
+                 'fwdbtn' as reason_end, true as has_playback_detail,
+                 date '2022-01-01' as listened_date
+          union all
+          select timestamp '2022-01-01 03:00:00' as listened_at, 'drop_edge' as track_id,
+                 't' as track_name, 'A' as artist_name, 'al' as album_name, 'rock' as artist_genre,
+                 60000::bigint as ms_played, 1.0 as minutes_played, true as is_completed,
+                 'trackdone' as reason_end, true as has_playback_detail,
+                 date '2022-01-01' as listened_date
+          union all
+          select timestamp '2022-01-01 03:01:00' as listened_at, 'drop_edge' as track_id,
+                 't' as track_name, 'A' as artist_name, 'al' as album_name, 'rock' as artist_genre,
+                 60000::bigint as ms_played, 1.0 as minutes_played, false as is_completed,
+                 'fwdbtn' as reason_end, true as has_playback_detail,
+                 date '2022-01-01' as listened_date
+          union all
+          select timestamp '2022-01-01 03:02:00' as listened_at, 'drop_edge' as track_id,
+                 't' as track_name, 'A' as artist_name, 'al' as album_name, 'rock' as artist_genre,
+                 60000::bigint as ms_played, 1.0 as minutes_played, false as is_completed,
+                 'fwdbtn' as reason_end, true as has_playback_detail,
+                 date '2022-01-01' as listened_date
+          union all
+          select timestamp '2022-01-01 03:03:00' as listened_at, 'drop_edge' as track_id,
+                 't' as track_name, 'A' as artist_name, 'al' as album_name, 'rock' as artist_genre,
+                 60000::bigint as ms_played, 1.0 as minutes_played, false as is_completed,
+                 'fwdbtn' as reason_end, true as has_playback_detail,
+                 date '2022-01-01' as listened_date
+          union all
+          select timestamp '2022-01-01 03:04:00' as listened_at, 'drop_edge' as track_id,
+                 't' as track_name, 'A' as artist_name, 'al' as album_name, 'rock' as artist_genre,
+                 60000::bigint as ms_played, 1.0 as minutes_played, false as is_completed,
+                 'fwdbtn' as reason_end, true as has_playback_detail,
+                 date '2022-01-01' as listened_date
+          union all
+          select timestamp '2022-01-01 03:05:00' as listened_at, 'drop_edge' as track_id,
+                 't' as track_name, 'A' as artist_name, 'al' as album_name, 'rock' as artist_genre,
+                 60000::bigint as ms_played, 1.0 as minutes_played, false as is_completed,
+                 'fwdbtn' as reason_end, true as has_playback_detail,
+                 date '2022-01-01' as listened_date
+          union all
+          select timestamp '2022-01-01 03:06:00' as listened_at, 'drop_edge' as track_id,
+                 't' as track_name, 'A' as artist_name, 'al' as album_name, 'rock' as artist_genre,
+                 60000::bigint as ms_played, 1.0 as minutes_played, false as is_completed,
+                 'fwdbtn' as reason_end, true as has_playback_detail,
+                 date '2022-01-01' as listened_date
+          union all
+          select timestamp '2022-01-01 03:07:00' as listened_at, 'drop_edge' as track_id,
+                 't' as track_name, 'A' as artist_name, 'al' as album_name, 'rock' as artist_genre,
+                 60000::bigint as ms_played, 1.0 as minutes_played, false as is_completed,
+                 'fwdbtn' as reason_end, true as has_playback_detail,
+                 date '2022-01-01' as listened_date
+          union all
+          select timestamp '2022-01-01 03:08:00' as listened_at, 'drop_edge' as track_id,
+                 't' as track_name, 'A' as artist_name, 'al' as album_name, 'rock' as artist_genre,
+                 60000::bigint as ms_played, 1.0 as minutes_played, false as is_completed,
+                 'fwdbtn' as reason_end, true as has_playback_detail,
+                 date '2022-01-01' as listened_date
+          union all
+          select timestamp '2022-01-01 03:09:00' as listened_at, 'drop_edge' as track_id,
+                 't' as track_name, 'A' as artist_name, 'al' as album_name, 'rock' as artist_genre,
+                 60000::bigint as ms_played, 1.0 as minutes_played, false as is_completed,
+                 'fwdbtn' as reason_end, true as has_playback_detail,
+                 date '2022-01-01' as listened_date
+          union all
+          select timestamp '2022-01-01 05:00:00' as listened_at, 'clear_drop' as track_id,
+                 't' as track_name, 'A' as artist_name, 'al' as album_name, 'rock' as artist_genre,
+                 60000::bigint as ms_played, 1.0 as minutes_played, false as is_completed,
+                 'fwdbtn' as reason_end, true as has_playback_detail,
+                 date '2022-01-01' as listened_date
+          union all
+          select timestamp '2022-01-01 05:01:00' as listened_at, 'clear_drop' as track_id,
+                 't' as track_name, 'A' as artist_name, 'al' as album_name, 'rock' as artist_genre,
+                 60000::bigint as ms_played, 1.0 as minutes_played, false as is_completed,
+                 'fwdbtn' as reason_end, true as has_playback_detail,
+                 date '2022-01-01' as listened_date
+          union all
+          select timestamp '2022-01-01 05:02:00' as listened_at, 'clear_drop' as track_id,
+                 't' as track_name, 'A' as artist_name, 'al' as album_name, 'rock' as artist_genre,
+                 60000::bigint as ms_played, 1.0 as minutes_played, false as is_completed,
+                 'fwdbtn' as reason_end, true as has_playback_detail,
+                 date '2022-01-01' as listened_date
+          union all
+          select timestamp '2022-01-01 05:03:00' as listened_at, 'clear_drop' as track_id,
+                 't' as track_name, 'A' as artist_name, 'al' as album_name, 'rock' as artist_genre,
+                 60000::bigint as ms_played, 1.0 as minutes_played, false as is_completed,
+                 'fwdbtn' as reason_end, true as has_playback_detail,
+                 date '2022-01-01' as listened_date
+          union all
+          select timestamp '2022-01-01 05:04:00' as listened_at, 'clear_drop' as track_id,
+                 't' as track_name, 'A' as artist_name, 'al' as album_name, 'rock' as artist_genre,
+                 60000::bigint as ms_played, 1.0 as minutes_played, false as is_completed,
+                 'fwdbtn' as reason_end, true as has_playback_detail,
+                 date '2022-01-01' as listened_date
+          union all
+          select timestamp '2022-01-01 05:05:00' as listened_at, 'clear_drop' as track_id,
+                 't' as track_name, 'A' as artist_name, 'al' as album_name, 'rock' as artist_genre,
+                 60000::bigint as ms_played, 1.0 as minutes_played, false as is_completed,
+                 'fwdbtn' as reason_end, true as has_playback_detail,
+                 date '2022-01-01' as listened_date
+          union all
+          select timestamp '2022-01-01 05:06:00' as listened_at, 'clear_drop' as track_id,
+                 't' as track_name, 'A' as artist_name, 'al' as album_name, 'rock' as artist_genre,
+                 60000::bigint as ms_played, 1.0 as minutes_played, false as is_completed,
+                 'fwdbtn' as reason_end, true as has_playback_detail,
+                 date '2022-01-01' as listened_date
+          union all
+          select timestamp '2022-01-01 05:07:00' as listened_at, 'clear_drop' as track_id,
+                 't' as track_name, 'A' as artist_name, 'al' as album_name, 'rock' as artist_genre,
+                 60000::bigint as ms_played, 1.0 as minutes_played, false as is_completed,
+                 'fwdbtn' as reason_end, true as has_playback_detail,
+                 date '2022-01-01' as listened_date
+          union all
+          select timestamp '2022-01-01 05:08:00' as listened_at, 'clear_drop' as track_id,
+                 't' as track_name, 'A' as artist_name, 'al' as album_name, 'rock' as artist_genre,
+                 60000::bigint as ms_played, 1.0 as minutes_played, false as is_completed,
+                 'fwdbtn' as reason_end, true as has_playback_detail,
+                 date '2022-01-01' as listened_date
+          union all
+          select timestamp '2022-01-01 05:09:00' as listened_at, 'clear_drop' as track_id,
+                 't' as track_name, 'A' as artist_name, 'al' as album_name, 'rock' as artist_genre,
+                 60000::bigint as ms_played, 1.0 as minutes_played, false as is_completed,
+                 'fwdbtn' as reason_end, true as has_playback_detail,
+                 date '2022-01-01' as listened_date
+          union all
+          select timestamp '2022-01-01 07:00:00' as listened_at, 'too_few' as track_id,
+                 't' as track_name, 'A' as artist_name, 'al' as album_name, 'rock' as artist_genre,
+                 60000::bigint as ms_played, 1.0 as minutes_played, true as is_completed,
+                 'trackdone' as reason_end, true as has_playback_detail,
+                 date '2022-01-01' as listened_date
+          union all
+          select timestamp '2022-01-01 07:01:00' as listened_at, 'too_few' as track_id,
+                 't' as track_name, 'A' as artist_name, 'al' as album_name, 'rock' as artist_genre,
+                 60000::bigint as ms_played, 1.0 as minutes_played, true as is_completed,
+                 'trackdone' as reason_end, true as has_playback_detail,
+                 date '2022-01-01' as listened_date
+          union all
+          select timestamp '2022-01-01 07:02:00' as listened_at, 'too_few' as track_id,
+                 't' as track_name, 'A' as artist_name, 'al' as album_name, 'rock' as artist_genre,
+                 60000::bigint as ms_played, 1.0 as minutes_played, true as is_completed,
+                 'trackdone' as reason_end, true as has_playback_detail,
+                 date '2022-01-01' as listened_date
+          union all
+          select timestamp '2022-01-01 07:03:00' as listened_at, 'too_few' as track_id,
+                 't' as track_name, 'A' as artist_name, 'al' as album_name, 'rock' as artist_genre,
+                 60000::bigint as ms_played, 1.0 as minutes_played, true as is_completed,
+                 'trackdone' as reason_end, true as has_playback_detail,
+                 date '2022-01-01' as listened_date
+      # Declared even though this test does not exercise the Liked Songs
+      # join: the source sits behind a {% if %} probe in the model, so it is
+      # not a parse-time dependency, and a unit test that renders the
+      # populated branch fails with "depends on a source ... which was not
+      # found" unless the fixture puts it back on the graph.
+      - input: source('personal', 'stg_saved_tracks')
+        format: sql
+        rows: |
+          select cast(null as varchar) as track_id,
+                 cast(null as timestamp) as added_at_utc
+          where false
+    expect:
+      rows:
+        - {track_id: 'keep_edge',  plays: 10, completion_rate: 0.3, verdict: 'keep'}
+        - {track_id: 'drop_edge',  plays: 10, completion_rate: 0.1, verdict: 'review'}
+        - {track_id: 'clear_drop', plays: 10, completion_rate: 0.0, verdict: 'drop'}
+        - {track_id: 'too_few',    plays: 4,  completion_rate: 1.0, verdict: 'insufficient_data'}
+
+  # --- fct_personal_sessions --------------------------------------------
+  #
+  # Gap STRICTLY GREATER THAN the threshold opens a session, so exactly 30:00
+  # stays inside one. Same rule as the platform's fct_sessions and pinned for
+  # the same reason: > and >= differ on real data and nothing downstream would
+  # look wrong if it flipped.
+  - name: test_gap_of_exactly_30_minutes_stays_in_one_session
+    model: fct_personal_sessions
+    given:
+      - input: ref('fct_personal_plays')
+        format: sql
+        rows: |
+          select timestamp '2026-01-01 10:00:00' as listened_at, 'a' as track_id,
+                 timestamp '2026-01-01 10:00:00' as listened_at_local,
+                 'A' as artist_name, 60000::bigint as ms_played, true as is_completed,
+                 true as has_playback_detail, 1.0 as minutes_played
+          union all
+          select timestamp '2026-01-01 10:30:00', 'b',
+                 timestamp '2026-01-01 10:30:00', 'A', 60000::bigint, true, true, 1.0
+    expect:
+      rows:
+        - {session_seq: 1, listen_count: 2, span_minutes: 30, minutes_played: 2.0}
+
+  - name: test_gap_greater_than_30_minutes_opens_a_new_session
+    model: fct_personal_sessions
+    given:
+      - input: ref('fct_personal_plays')
+        format: sql
+        rows: |
+          select timestamp '2026-01-01 10:00:00' as listened_at, 'a' as track_id,
+                 timestamp '2026-01-01 10:00:00' as listened_at_local,
+                 'A' as artist_name, 60000::bigint as ms_played, true as is_completed,
+                 true as has_playback_detail, 1.0 as minutes_played
+          union all
+          select timestamp '2026-01-01 10:30:01', 'b',
+                 timestamp '2026-01-01 10:30:01', 'A', 60000::bigint, true, true, 1.0
+    expect:
+      rows:
+        - {session_seq: 1, listen_count: 1, span_minutes: 0}
+        - {session_seq: 2, listen_count: 1, span_minutes: 0}
+
+  # minutes_played must sum only what was actually measured. A session made
+  # entirely of API rows yields NULL, not a fake zero -- zero would read as
+  # "listened for no time" on a chart rather than "not measurable".
+  - name: test_a_session_of_api_only_rows_reports_null_minutes_not_zero
+    model: fct_personal_sessions
+    given:
+      - input: ref('fct_personal_plays')
+        format: sql
+        rows: |
+          select timestamp '2026-01-01 10:00:00' as listened_at, 'a' as track_id,
+                 timestamp '2026-01-01 10:00:00' as listened_at_local,
+                 'A' as artist_name, cast(null as bigint) as ms_played,
+                 cast(null as boolean) as is_completed,
+                 false as has_playback_detail, cast(null as double) as minutes_played
+          union all
+          select timestamp '2026-01-01 10:05:00', 'b',
+                 timestamp '2026-01-01 10:05:00', 'A', cast(null as bigint),
+                 cast(null as boolean), false, cast(null as double)
+    expect:
+      rows:
+        - {session_seq: 1, listen_count: 2, minutes_played: null, detailed_listens: 0}
+
+  # --- rpt_personal_timeline --------------------------------------------
+  #
+  # An artist is discovered exactly once, ever. The first-listen CTE is
+  # computed over ALL history before any monthly grouping precisely so an
+  # artist returning after a gap is not re-flagged.
+  - name: test_only_the_first_month_of_an_artist_is_a_discovery
+    model: rpt_personal_timeline
+    given:
+      - input: ref('fct_personal_plays')
+        format: sql
+        rows: |
+          select timestamp '2022-01-15 10:00:00' as listened_at_local, 'A' as artist_name,
+                 'a' as track_id, 'rock' as artist_genre, 60000::bigint as ms_played,
+                 true as is_completed, true as has_playback_detail, 1.0 as minutes_played
+          union all
+          -- Same artist, ten months later: a return, NOT a discovery.
+          select timestamp '2022-11-15 10:00:00', 'A', 'a', 'rock', 60000::bigint,
+                 true, true, 1.0
+          union all
+          -- A different artist first heard in that later month: IS a discovery.
+          select timestamp '2022-11-20 10:00:00', 'B', 'b', 'pop', 60000::bigint,
+                 true, true, 1.0
+    expect:
+      rows:
+        - {period_month: '2022-01-01', artist_name: 'A', is_first_month: true,  artist_share_of_plays: 1.0}
+        - {period_month: '2022-11-01', artist_name: 'A', is_first_month: false, artist_share_of_plays: 0.5}
+        - {period_month: '2022-11-01', artist_name: 'B', is_first_month: true,  artist_share_of_plays: 0.5}

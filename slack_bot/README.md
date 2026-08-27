@@ -1,8 +1,32 @@
 # Spotify Slack bot
 
-Ask questions about your Spotify listening history in Slack. The bot queries your Postgres `spotify_songs` and `spotify_genres` data and uses Claude to answer in plain language.
+Ask questions about music listening in Slack. The bot uses Claude tool-calling
+over Postgres marts and answers in plain language.
 
-Example: `/spotify Who are my top artists this month?`
+**One bot, two scopes.** It answers questions about you *and* about the wider
+ListenBrainz population, and one tool bridges them.
+
+| Scope | Schema | Example |
+|---|---|---|
+| Personal (default) | `spotify_analytics` | `/spotify What do I skip most often?` |
+| Global | `gold` | `/spotify Which artists have the most loyal audiences?` |
+| Both | — | `/spotify Recommend trending artists related to my taste` |
+
+Scope is decided by which tool Claude picks, not by a flag you pass: personal
+tools keep plain names, global ones are prefixed `global_`. An unqualified
+question is treated as personal.
+
+**What the personal scope can now answer that it could not before:** genuine
+minutes listened, skip and completion rates, which tracks to cut from Liked
+Songs, how playback context changes behaviour, when you discover artists, and
+how your taste has moved since 2020. All of that comes from the Spotify
+Extended Streaming History export — the hourly API pipeline records only that
+a play happened, never how much of it you listened to.
+
+> Playback detail exists only for the export's span (2020-12-11 to
+> 2024-10-19). Ask `What data do you have?` and the bot will tell you both
+> ranges. Outside that window it will say a question is unanswerable rather
+> than report a zero.
 
 **Conversation history:** You can also DM the app or @mention it in a channel; the bot keeps the last 20 messages per conversation for follow-ups (e.g. "What about last year?"). See **Optional: Events API** below.
 
@@ -10,8 +34,19 @@ Example: `/spotify Who are my top artists this month?`
 
 ## 1. Prerequisites
 
-- PostgreSQL with `spotify_songs` and `spotify_genres` populated (your Airflow Spotify DAG running).
+- PostgreSQL with the `spotify_analytics` schema populated. That comes from
+  `listenbrainz_dag`'s `export_personal_marts_to_postgres` task, not from the
+  hourly Spotify DAG.
+- For the `global_*` tools, the `gold` schema too, from the same DAG's
+  `export_marts_to_postgres` task.
 - Python 3.9+ with dependencies below.
+
+The bot reads **only** those Postgres marts. It never opens the DuckDB
+warehouse: that file is single-writer and Airflow holds it during the nightly
+build, so a second reader would deadlock the run. It also no longer reads raw
+`spotify_songs` — doing so skipped the `spotify_excluded_plays` anti-join and
+the timezone conversion, which is why the bot's answers used to disagree with
+the Superset dashboards.
 
 ---
 
@@ -87,14 +122,45 @@ python -m slack_bot.app
 Server listens on `http://0.0.0.0:5003` (port 5003; use the proxy + ngrok 5050 for one tunnel). In Slack:
 
 ```
+# personal
 /spotify Who are my top artists this month?
-/spotify What genres did I listen to last week?
-/spotify Recent listens
+/spotify How many hours did I actually listen to in 2024?
+/spotify Which artists do I abandon most often?
+/spotify Which Liked Songs should I drop?
+/spotify When do I listen? How long are my sessions?
+/spotify How has my taste changed since 2020?
+
+# global
+/spotify Which artists are growing fastest right now?
+/spotify Which artists have the most loyal audiences?
+
+# both at once
+/spotify Recommend globally trending artists related to my taste
 ```
 
 You’ll get “Thinking…” then the answer when Claude and the DB respond.
 
 ---
+
+## Checking the queries after a mart changes
+
+`tests/test_slack_bot_db.py` proves the tool schemas and the Python functions
+agree and that scopes never cross, but it never executes SQL -- so it cannot
+tell you a query references a column that no longer exists. For that:
+
+```bash
+python -m slack_bot.smoke_queries              # against the local DuckDB stand-in
+python -m slack_bot.smoke_queries --postgres   # against the real warehouse
+```
+
+It runs every tool's real SQL and reports rows returned. **It treats an empty
+result as loudly as an error**, because that is how the one real bug in this
+layer hid: the cross-scope recommendation took candidate genres from the
+personal fact, so every candidate was an artist already played and the
+anti-join removed all of them. Valid SQL, real columns, every unit test green,
+zero rows forever.
+
+Run it after any change to the `spotify_analytics` or `gold` marts.
 
 ## Weekly summary (Airflow)
 
@@ -107,7 +173,8 @@ The DAG task `weekly_summary_to_slack` runs on Monday and posts a summary to Sla
 
 ## Summary checklist
 
-- [ ] Postgres has `spotify_songs` and `spotify_genres` (Airflow Spotify DAG).
+- [ ] Postgres has the `spotify_analytics` schema (and `gold` for global tools),
+      exported by `listenbrainz_dag`.
 - [ ] Dependencies installed (`flask`, `anthropic`, `requests`, `psycopg2-binary`).
 - [ ] Slack app created; Slash Command `/spotify` with Request URL = `https://<your-public-host>/slack/spotify`.
 - [ ] For **weekly summary**: Bot scope **`chat:write`** added and app reinstalled; **SLACK_BOT_TOKEN** set where Airflow runs.

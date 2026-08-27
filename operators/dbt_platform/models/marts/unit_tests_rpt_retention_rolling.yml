@@ -1,0 +1,120 @@
+version: 2
+
+# Rolling week-over-week retention: of the users active in week W, how many are
+# active again in W+1.
+#
+# WHY THIS AND NOT COHORT RETENTION. Cohort retention needs a birth event, and
+# this data has none: incremental dumps give a ~30-day observation window, so a
+# user's first OBSERVED listen is mostly just when the window opens. Measured:
+# 81.4% of users (30,598 / 37,569) have their first-ever observed listen inside
+# the dense window, which would read as a signup flood that never happened.
+# Rolling retention never asks when anyone joined, so the censoring cannot
+# reach it.
+#
+# EVERY FIXTURE BELOW PADS THE LAST WEEK OUT TO ITS SUNDAY. Retention for week W
+# is defined only when the whole of W+1 is observed, so a fixture whose data
+# stops mid-week yields null rather than a rate. That is the model's partial-week
+# guard doing its job, and the padding rows exist to get past it -- not
+# decoration.
+unit_tests:
+
+  - name: test_user_active_in_consecutive_weeks_counts_as_retained
+    model: rpt_retention_rolling
+    given:
+      - input: ref('unified_listen_events')
+        rows:
+          - {source: 'listenbrainz', user_id: 'u1', listened_at: '2026-01-05 10:00:00', listened_date: '2026-01-05'}
+          - {source: 'listenbrainz', user_id: 'u1', listened_at: '2026-01-12 10:00:00', listened_date: '2026-01-12'}
+          - {source: 'listenbrainz', user_id: 'u1', listened_at: '2026-01-18 10:00:00', listened_date: '2026-01-18'}
+    expect:
+      rows:
+        - {week_start: '2026-01-05', active_users: 1, retained_users: 1, retention_rate: 1.0}
+        - {week_start: '2026-01-12', active_users: 1, retained_users: null, retention_rate: null}
+
+  - name: test_user_absent_the_following_week_is_not_retained
+    model: rpt_retention_rolling
+    given:
+      - input: ref('unified_listen_events')
+        rows:
+          - {source: 'listenbrainz', user_id: 'u1', listened_at: '2026-01-05 10:00:00', listened_date: '2026-01-05'}
+          - {source: 'listenbrainz', user_id: 'u2', listened_at: '2026-01-05 10:00:00', listened_date: '2026-01-05'}
+          - {source: 'listenbrainz', user_id: 'u1', listened_at: '2026-01-12 10:00:00', listened_date: '2026-01-12'}
+          - {source: 'listenbrainz', user_id: 'u1', listened_at: '2026-01-18 10:00:00', listened_date: '2026-01-18'}
+    expect:
+      rows:
+        - {week_start: '2026-01-05', active_users: 2, retained_users: 1, retention_rate: 0.5}
+        - {week_start: '2026-01-12', active_users: 1, retained_users: null, retention_rate: null}
+
+  - name: test_skipping_a_week_breaks_retention
+    # Active in W and W+2 but not W+1. Rolling retention is consecutive, so W
+    # scores 0 -- not 1 just because the user came back eventually. Week W+1
+    # emits no row at all: nobody listened, so it never enters weekly_active.
+    model: rpt_retention_rolling
+    given:
+      - input: ref('unified_listen_events')
+        rows:
+          - {source: 'listenbrainz', user_id: 'u1', listened_at: '2026-01-05 10:00:00', listened_date: '2026-01-05'}
+          - {source: 'listenbrainz', user_id: 'u1', listened_at: '2026-01-19 10:00:00', listened_date: '2026-01-19'}
+          - {source: 'listenbrainz', user_id: 'u1', listened_at: '2026-01-25 10:00:00', listened_date: '2026-01-25'}
+    expect:
+      rows:
+        - {week_start: '2026-01-05', active_users: 1, retained_users: 0, retention_rate: 0.0}
+        - {week_start: '2026-01-19', active_users: 1, retained_users: null, retention_rate: null}
+
+  - name: test_final_week_retention_is_null_not_zero
+    # The newest week has no successor to be retained INTO. Reporting 0 there
+    # would publish a fake total-churn cliff on the most recent -- and most
+    # looked at -- bar of the chart.
+    model: rpt_retention_rolling
+    given:
+      - input: ref('unified_listen_events')
+        rows:
+          - {source: 'listenbrainz', user_id: 'u1', listened_at: '2026-01-05 10:00:00', listened_date: '2026-01-05'}
+    expect:
+      rows:
+        - {week_start: '2026-01-05', active_users: 1, retained_users: null, retention_rate: null}
+
+  - name: test_retention_into_a_partial_week_is_null_not_understated
+    # u1 and u2 are both active in week 01-05. u1 returns on Monday 01-12 and
+    # the data stops there, so week 01-12 is 1 day of 7 observed. A naive model
+    # reports week 01-05 at 0.5 -- but u2 has six unobserved days left to
+    # return. The honest answer is "not yet known".
+    model: rpt_retention_rolling
+    given:
+      - input: ref('unified_listen_events')
+        rows:
+          - {source: 'listenbrainz', user_id: 'u1', listened_at: '2026-01-05 10:00:00', listened_date: '2026-01-05'}
+          - {source: 'listenbrainz', user_id: 'u2', listened_at: '2026-01-05 10:00:00', listened_date: '2026-01-05'}
+          - {source: 'listenbrainz', user_id: 'u1', listened_at: '2026-01-12 10:00:00', listened_date: '2026-01-12'}
+    expect:
+      rows:
+        - {week_start: '2026-01-05', active_users: 2, retained_users: null, retention_rate: null}
+        - {week_start: '2026-01-12', active_users: 1, retained_users: null, retention_rate: null}
+
+  - name: test_a_partial_first_week_is_dropped_not_reported
+    # MIRROR OF THE RIGHT-EDGE GUARD. The window opens mid-week, so the earliest
+    # date_trunc('week') bucket observes only part of its 7 days. Here
+    # intel_window_days=10 and max_date=2026-01-18, so the window opens Fri
+    # 2026-01-09 and bucket 2026-01-05 sees 3 days of 7.
+    #
+    # Its successor week IS fully observed, so the right-edge guard happily
+    # publishes a rate -- but the denominator is only the users who happened to
+    # listen in that 3-day sliver, a self-selected heavy-listener subset, while
+    # the numerator gets a whole week to return in. u2 listened once on 01-09
+    # and never again; counting u2 as churn understates nothing, but counting
+    # the BUCKET as a real week overstates retention and puts a fake dip in
+    # active_users on the leftmost bar. Drop the bucket instead.
+    model: rpt_retention_rolling
+    overrides:
+      vars:
+        intel_window_days: 10
+    given:
+      - input: ref('unified_listen_events')
+        rows:
+          - {source: 'listenbrainz', user_id: 'u1', listened_at: '2026-01-09 10:00:00', listened_date: '2026-01-09'}
+          - {source: 'listenbrainz', user_id: 'u2', listened_at: '2026-01-09 10:00:00', listened_date: '2026-01-09'}
+          - {source: 'listenbrainz', user_id: 'u1', listened_at: '2026-01-12 10:00:00', listened_date: '2026-01-12'}
+          - {source: 'listenbrainz', user_id: 'u1', listened_at: '2026-01-18 10:00:00', listened_date: '2026-01-18'}
+    expect:
+      rows:
+        - {week_start: '2026-01-12', active_users: 1, retained_users: null, retention_rate: null}
