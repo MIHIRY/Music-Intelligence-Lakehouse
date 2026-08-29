@@ -141,8 +141,10 @@ models:
   # means "first listen THIS DATASET CARRIES", not "first listen ever":
   # measured, 81.4% of users (30,598 / 37,569) have their earliest observed
   # listen inside the dense window. That is the ingest boundary, not a signup
-  # surge. Cohort retention is deliberately absent for exactly this reason --
-  # rpt_retention_rolling answers a censoring-immune question instead.
+  # surge, so rpt_retention_rolling answers a censoring-immune question
+  # instead. The ONE model exempt from this caveat is rpt_cohort_retention
+  # (schema_cohort.yml): it takes its birth event from a census of the full
+  # export rather than from anything in this schema.
 
   - name: fct_sessions
     description: >
@@ -183,7 +185,8 @@ models:
         description: >
           A LOWER BOUND, NOT A SIGNUP DATE -- the earliest listen this dataset
           carries. See the censoring caveat above before using it as a birth
-          event; that is what makes cohort retention unbuildable here.
+          event. rpt_cohort_retention needs one and deliberately does not read
+          this column; it uses the silver.user_first_seen census instead.
         tests: [not_null]
       - name: last_seen
         tests: [not_null]

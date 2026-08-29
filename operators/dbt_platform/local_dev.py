@@ -91,6 +91,24 @@ platform:
 """
 
 
+def _empty_parquet_if_missing(path, columns, why):
+    """Write a zero-row Parquet with `columns` if `path` does not exist.
+
+    dbt reads these as sources: a missing file is not "no rows", it is a
+    failure at source resolution that takes the whole build down.
+    """
+    if os.path.exists(path):
+        return
+    con = duckdb.connect()
+    try:
+        con.execute("SET enable_progress_bar=false")
+        con.execute(f"CREATE TABLE stub ({columns})")
+        con.execute(f"COPY stub TO '{path}' (FORMAT parquet)")
+    finally:
+        con.close()
+    print(f"wrote empty {path} ({why})")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -187,16 +205,23 @@ def main():
     finally:
         con.close()
 
-    genre_dim = f"{silver}/dim_artists_genre.parquet"
-    if not os.path.exists(genre_dim):
-        con = duckdb.connect()
-        try:
-            con.execute("SET enable_progress_bar=false")
-            con.execute("CREATE TABLE dim (artist_name VARCHAR, artist_genre VARCHAR)")
-            con.execute(f"COPY dim TO '{genre_dim}' (FORMAT parquet)")
-        finally:
-            con.close()
-        print(f"wrote empty {genre_dim} (genre backfill has not run)")
+    _empty_parquet_if_missing(
+        f"{silver}/dim_artists_genre.parquet",
+        "artist_name VARCHAR, artist_genre VARCHAR",
+        "genre backfill has not run",
+    )
+    # The full-export census. NOT in git and a 191GiB transfer to re-earn, so
+    # most machines will not have it. rpt_cohort_retention degrades honestly
+    # without it -- every user falls into the 'post_export' bucket, because
+    # with no census there is no birth event for anyone -- but a MISSING file
+    # fails the whole build at source resolution, taking the other 20 models
+    # with it.
+    _empty_parquet_if_missing(
+        f"{silver}/dim_user_first_seen.parquet",
+        "lb_user_id BIGINT, first_seen TIMESTAMP, lifetime_listens BIGINT",
+        "full-export census has not been run; rpt_cohort_retention will have "
+        "no birth events and will report every user as a post-export arrival",
+    )
 
     profile_path = f"{workdir}/profiles.yml"
     with open(profile_path, "w", encoding="utf-8", newline="\n") as f:

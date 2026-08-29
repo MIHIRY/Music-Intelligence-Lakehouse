@@ -1,0 +1,146 @@
+version: 2
+
+# Phase 4 recommendation graph. Its own file, not an append to schema.yml:
+# these models are the only ones in the project whose correctness is a
+# CARDINALITY property rather than an arithmetic one, and their tests exist to
+# pin bounds the plan calls non-negotiable.
+
+models:
+  - name: int_user_top_artists
+    description: >
+      Top `graph_user_top_artists` artists per user, restricted to the global
+      top `graph_global_top_artists` by lifetime plays. Intermediate: not
+      exported, and nothing outside Phase 4 reads it.
+
+      THIS MODEL IS THE BOUND. fct_artist_pairs self-joins it on user_id, so a
+      user contributes C(n,2) pairs -- 1,225 at the default cap of 50, and 32
+      million for one uncapped listener with 8,000 artists. Both caps are
+      applied before any join, never as a filter afterwards.
+
+      Reads unified_listen_events by necessity: fct_artist_daily, the keystone
+      every other Phase 2/3 model leans on, carries no user_id.
+    columns:
+      - name: user_id
+        description: >
+          'me' is a real value here -- the personal history is one user among
+          37k, which is what lets rpt_recommendations serve the personal scope
+          with no special case.
+        tests: [not_null]
+      - name: artist_name
+        description: >
+          The only usable artist key. MBIDs are measured at 0.02% fill on the
+          public side and artist_id is Spotify-only.
+        tests: [not_null]
+      - name: play_count
+        description: "That user's plays of that artist, all sources, all time."
+        tests: [not_null]
+      - name: user_rank
+        description: >
+          1..graph_user_top_artists, ordered by play_count desc then
+          artist_name. The alphabetical tie-break is not cosmetic: without it
+          the set of artists admitted by the cap changes between builds and the
+          similarity graph drifts untraceably.
+        tests: [not_null]
+
+  - name: fct_artist_pairs
+    description: >
+      One row per unordered artist pair, counting the users who played both.
+      Not exported: it is a fact, and exported_marts is aggregates only.
+
+      Orientation is an invariant, not a convention: artist_a < artist_b
+      always, and that inequality in the join IS the de-duplication. There is
+      no separate dedup step to audit.
+
+      pair_count is a USER count. It reads as a play count and is not one.
+    columns:
+      - name: artist_a
+        description: 'Alphabetically first of the pair. Always < artist_b.'
+        tests: [not_null]
+      - name: artist_b
+        description: 'Alphabetically second of the pair.'
+        tests: [not_null]
+      - name: pair_count
+        description: >
+          Distinct users with BOTH artists in their capped top-50. Floored at
+          graph_min_pair_users by construction.
+        tests: [not_null]
+
+  - name: rpt_similar_artists
+    description: >
+      Top `graph_top_neighbours` neighbours per artist by cosine over
+      co-listening. Exported to gold, and the input artist_communities.py
+      reads.
+
+      Both directions are present -- the pair table is one-directional, this
+      one is symmetrised -- so a filter on artist_name returns a complete
+      neighbour list. Anything doing graph work over these edges must treat
+      them as undirected or it double-weights every edge.
+
+      NOT symmetric after capping, which is a different claim: A can be in B's
+      top 20 while B is outside A's, because A has 20 stronger neighbours. The
+      edge exists in one direction only, and that is correct.
+    columns:
+      - name: artist_name
+        description: 'The anchor. Filter on this to get an artist''s neighbours.'
+        tests: [not_null]
+      - name: similar_artist
+        description: 'The neighbour.'
+        tests: [not_null]
+      - name: similarity
+        description: >
+          pair_count / sqrt(users_a * users_b), over the top-50 population that
+          pair_count itself was counted over. 0..1.
+        tests: [not_null]
+      - name: pair_count
+        description: 'Carried from fct_artist_pairs so a score can be explained.'
+        tests: [not_null]
+      - name: neighbour_rank
+        description: '1..graph_top_neighbours within artist_name.'
+        tests: [not_null]
+
+  - name: rpt_recommendations
+    description: >
+      Neighbours of a user's top artists that the user has never played.
+      Exported to gold. Serves 'me' with no special case.
+
+      Excludes every artist the user has played, not just their capped top 50.
+    columns:
+      - name: user_id
+        description: "'me' included."
+        tests: [not_null]
+      - name: artist_name
+        description: 'The recommended artist.'
+        tests: [not_null]
+      - name: score
+        description: 'Sum of similarity over the anchors that reached this artist.'
+        tests: [not_null]
+      - name: n_anchors
+        description: >
+          How many of the user's top artists pointed here. Distinguishes a
+          broad consensus from one strong link with the same score.
+        tests: [not_null]
+      - name: top_anchor
+        description: 'Highest-similarity anchor -- the "because you listen to X".'
+        tests: [not_null]
+      - name: rec_rank
+        description: '1..graph_top_recommendations within user_id.'
+        tests: [not_null]
+
+  - name: dim_artist_communities
+    description: >
+      Artist -> taste community, from the Louvain partition of the top-5k
+      similarity graph. A pass-through over Silver Parquet whose only job is to
+      give that partition an address dbt can export.
+
+      Builds EMPTY, not broken, until detect_artist_communities has run once.
+      Always one run stale: the DAG writes the Parquet after dbt_test.
+    columns:
+      - name: artist_name
+        description: 'Joins to rpt_similar_artists.artist_name and fct_artist_daily.'
+      - name: community_id
+        description: >
+          Numbered by descending community size, so ids are stable between
+          runs. networkx returns an unordered list of sets; numbering them as
+          they arrive would reshuffle every id nightly.
+      - name: community_size
+        description: 'Artists in this community. Denormalised for one-row reads.'

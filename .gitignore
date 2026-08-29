@@ -40,6 +40,10 @@ test_dag.py
 # rebuildable -- 252MB of it was committed by accident once.
 .local/
 .dbt_local/
+# Second local dbt workspace: DuckDB is single-writer, so two people cannot
+# build into one .dbt_local at the same time.
+.dbt_local_b/
+**target_b/
 .analysis_pytest_tmp/
 
 # ListenBrainz platform data root inside the Airflow dags mount, plus the

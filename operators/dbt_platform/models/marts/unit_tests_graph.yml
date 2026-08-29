@@ -1,0 +1,365 @@
+version: 2
+
+# Phase 4 recommendation graph. These tests exist to pin the BOUNDS, not the
+# arithmetic: an unbounded co-occurrence join does not fail loudly, it produces
+# a plausible-looking table after an implausible amount of time, so the cap has
+# to be something a test can see.
+
+unit_tests:
+
+  - name: test_top_artists_are_capped_per_user
+    model: int_user_top_artists
+    description: >
+      The per-user cap is what makes the self-join tractable at all. Capped at
+      2 here; the artist ranked 3rd for this user must not survive.
+    overrides:
+      vars:
+        graph_user_top_artists: 2
+    given:
+      - input: ref('unified_listen_events')
+        rows:
+          - {user_id: 'u1', artist_name: 'A'}
+          - {user_id: 'u1', artist_name: 'A'}
+          - {user_id: 'u1', artist_name: 'A'}
+          - {user_id: 'u1', artist_name: 'B'}
+          - {user_id: 'u1', artist_name: 'B'}
+          - {user_id: 'u1', artist_name: 'C'}
+      - input: ref('fct_artist_daily')
+        rows:
+          - {artist_name: 'A', play_count: 3}
+          - {artist_name: 'B', play_count: 2}
+          - {artist_name: 'C', play_count: 1}
+    expect:
+      rows:
+        - {user_id: 'u1', artist_name: 'A', play_count: 3, user_rank: 1}
+        - {user_id: 'u1', artist_name: 'B', play_count: 2, user_rank: 2}
+
+  - name: test_artists_outside_the_global_top_are_dropped
+    model: int_user_top_artists
+    description: >
+      The global cap must be applied BEFORE the per-user rank, not after. C is
+      this user's most-played artist but is outside the global top 2, so it
+      must not appear -- and its absence must not cost A its place.
+    overrides:
+      vars:
+        graph_global_top_artists: 2
+        graph_user_top_artists: 50
+    given:
+      - input: ref('unified_listen_events')
+        rows:
+          - {user_id: 'u1', artist_name: 'C'}
+          - {user_id: 'u1', artist_name: 'C'}
+          - {user_id: 'u1', artist_name: 'C'}
+          - {user_id: 'u1', artist_name: 'A'}
+      - input: ref('fct_artist_daily')
+        rows:
+          - {artist_name: 'A', play_count: 100}
+          - {artist_name: 'B', play_count: 50}
+          - {artist_name: 'C', play_count: 1}
+    expect:
+      rows:
+        - {user_id: 'u1', artist_name: 'A', play_count: 1, user_rank: 1}
+
+  - name: test_equal_play_counts_rank_alphabetically
+    model: int_user_top_artists
+    description: >
+      Ties must not be resolved by whatever order the engine returns. Six
+      artists on one play each, inserted in an order whose alphabetical
+      winners (Alpha, Bravo) sit 4th and 6th -- so an implementation that
+      leans on natural order returns Nova and Delta and this test fails.
+    overrides:
+      vars:
+        graph_user_top_artists: 2
+    given:
+      - input: ref('unified_listen_events')
+        rows:
+          - {user_id: 'u1', artist_name: 'Nova'}
+          - {user_id: 'u1', artist_name: 'Delta'}
+          - {user_id: 'u1', artist_name: 'Zulu'}
+          - {user_id: 'u1', artist_name: 'Alpha'}
+          - {user_id: 'u1', artist_name: 'Mike'}
+          - {user_id: 'u1', artist_name: 'Bravo'}
+      - input: ref('fct_artist_daily')
+        rows:
+          - {artist_name: 'Nova',  play_count: 1}
+          - {artist_name: 'Delta', play_count: 1}
+          - {artist_name: 'Zulu',  play_count: 1}
+          - {artist_name: 'Alpha', play_count: 1}
+          - {artist_name: 'Mike',  play_count: 1}
+          - {artist_name: 'Bravo', play_count: 1}
+    expect:
+      rows:
+        - {user_id: 'u1', artist_name: 'Alpha', play_count: 1, user_rank: 1}
+        - {user_id: 'u1', artist_name: 'Bravo', play_count: 1, user_rank: 2}
+
+  - name: test_user_sampling_filters_whole_users
+    model: int_user_top_artists
+    description: >
+      The performance gate needs a 5% run whose pair cardinality scales like
+      the real thing, which means sampling USERS rather than rows. 0% is the
+      deterministic boundary: nobody survives, whatever the hash function does.
+    overrides:
+      vars:
+        graph_user_sample_pct: 0
+    given:
+      - input: ref('unified_listen_events')
+        rows:
+          - {user_id: 'u1', artist_name: 'A'}
+          - {user_id: 'u2', artist_name: 'A'}
+      - input: ref('fct_artist_daily')
+        rows:
+          - {artist_name: 'A', play_count: 10}
+    expect:
+      rows: []
+
+  - name: test_each_unordered_pair_appears_once_alphabetically
+    model: fct_artist_pairs
+    description: >
+      The join condition is `a.artist_name < b.artist_name`, and that
+      inequality IS the de-duplication -- there is no separate dedup step.
+      A user who plays Zebra and Alpha must yield exactly one row, oriented
+      (Alpha, Zebra). An `<>` here instead of `<` doubles the whole table and
+      every similarity score stays plausible while being wrong.
+    overrides:
+      vars:
+        graph_min_pair_users: 1
+    given:
+      - input: ref('int_user_top_artists')
+        rows:
+          - {user_id: 'u1', artist_name: 'Zebra'}
+          - {user_id: 'u1', artist_name: 'Alpha'}
+    expect:
+      rows:
+        - {artist_a: 'Alpha', artist_b: 'Zebra', pair_count: 1}
+
+  - name: test_pair_count_counts_users_not_plays
+    model: fct_artist_pairs
+    description: >
+      Two users who both played the pair make pair_count 2. The input grain is
+      one row per (user_id, artist_name), so count(*) is already a distinct
+      user count -- this pins that the input grain is what makes it true.
+    overrides:
+      vars:
+        graph_min_pair_users: 1
+    given:
+      - input: ref('int_user_top_artists')
+        rows:
+          - {user_id: 'u1', artist_name: 'A'}
+          - {user_id: 'u1', artist_name: 'B'}
+          - {user_id: 'u2', artist_name: 'A'}
+          - {user_id: 'u2', artist_name: 'B'}
+    expect:
+      rows:
+        - {artist_a: 'A', artist_b: 'B', pair_count: 2}
+
+  - name: test_pairs_below_the_user_floor_are_dropped
+    model: fct_artist_pairs
+    description: >
+      A pair seen by fewer than graph_min_pair_users users is noise -- two
+      people who both happen to own one obscure track -- and it is also most
+      of the table. Floor of 3 here, two users, so nothing survives.
+    overrides:
+      vars:
+        graph_min_pair_users: 3
+    given:
+      - input: ref('int_user_top_artists')
+        rows:
+          - {user_id: 'u1', artist_name: 'A'}
+          - {user_id: 'u1', artist_name: 'B'}
+          - {user_id: 'u2', artist_name: 'A'}
+          - {user_id: 'u2', artist_name: 'B'}
+    expect:
+      rows: []
+
+  - name: test_cosine_is_symmetrised_into_both_directions
+    model: rpt_similar_artists
+    description: >
+      fct_artist_pairs is one-directional (artist_a < artist_b). This model
+      must emit BOTH directions, or filtering on artist_name returns half a
+      neighbour list -- silently, and only for artists late in the alphabet.
+
+      Counts chosen to make cosine exact in binary: 2 / sqrt(2 * 8) = 0.5.
+      The denominator is the top-50 population from int_user_top_artists, the
+      same population pair_count was counted over.
+    given:
+      - input: ref('fct_artist_pairs')
+        rows:
+          - {artist_a: 'A', artist_b: 'B', pair_count: 2}
+      - input: ref('int_user_top_artists')
+        rows:
+          - {user_id: 'u1', artist_name: 'A'}
+          - {user_id: 'u2', artist_name: 'A'}
+          - {user_id: 'u1', artist_name: 'B'}
+          - {user_id: 'u2', artist_name: 'B'}
+          - {user_id: 'u3', artist_name: 'B'}
+          - {user_id: 'u4', artist_name: 'B'}
+          - {user_id: 'u5', artist_name: 'B'}
+          - {user_id: 'u6', artist_name: 'B'}
+          - {user_id: 'u7', artist_name: 'B'}
+          - {user_id: 'u8', artist_name: 'B'}
+    expect:
+      rows:
+        - {artist_name: 'A', similar_artist: 'B', similarity: 0.5, pair_count: 2, neighbour_rank: 1}
+        - {artist_name: 'B', similar_artist: 'A', similarity: 0.5, pair_count: 2, neighbour_rank: 1}
+
+  - name: test_only_the_top_neighbours_survive
+    model: rpt_similar_artists
+    description: >
+      Cap of 2 here. A has three candidate neighbours; the weakest is dropped,
+      and ranks are ordered by similarity desc with similar_artist breaking
+      ties so the kept set does not drift between builds.
+    overrides:
+      vars:
+        graph_top_neighbours: 2
+    given:
+      - input: ref('fct_artist_pairs')
+        rows:
+          - {artist_a: 'A', artist_b: 'HIGH', pair_count: 4}
+          - {artist_a: 'A', artist_b: 'MID',  pair_count: 2}
+          - {artist_a: 'A', artist_b: 'LOW',  pair_count: 1}
+      - input: ref('int_user_top_artists')
+        rows:
+          - {user_id: 'u1', artist_name: 'A'}
+          - {user_id: 'u2', artist_name: 'A'}
+          - {user_id: 'u3', artist_name: 'A'}
+          - {user_id: 'u4', artist_name: 'A'}
+          - {user_id: 'u1', artist_name: 'HIGH'}
+          - {user_id: 'u2', artist_name: 'HIGH'}
+          - {user_id: 'u3', artist_name: 'HIGH'}
+          - {user_id: 'u4', artist_name: 'HIGH'}
+          - {user_id: 'u1', artist_name: 'MID'}
+          - {user_id: 'u2', artist_name: 'MID'}
+          - {user_id: 'u3', artist_name: 'MID'}
+          - {user_id: 'u4', artist_name: 'MID'}
+          - {user_id: 'u1', artist_name: 'LOW'}
+          - {user_id: 'u2', artist_name: 'LOW'}
+          - {user_id: 'u3', artist_name: 'LOW'}
+          - {user_id: 'u4', artist_name: 'LOW'}
+    expect:
+      rows:
+        - {artist_name: 'A', similar_artist: 'HIGH', similarity: 1.0,  pair_count: 4, neighbour_rank: 1}
+        - {artist_name: 'A', similar_artist: 'MID',  similarity: 0.5,  pair_count: 2, neighbour_rank: 2}
+        - {artist_name: 'HIGH', similar_artist: 'A', similarity: 1.0,  pair_count: 4, neighbour_rank: 1}
+        - {artist_name: 'LOW',  similar_artist: 'A', similarity: 0.25, pair_count: 1, neighbour_rank: 1}
+        - {artist_name: 'MID',  similar_artist: 'A', similarity: 0.5,  pair_count: 2, neighbour_rank: 1}
+
+  - name: test_artists_the_user_already_played_are_excluded
+    model: rpt_recommendations
+    description: >
+      The exclusion reads EVERY artist the user has played, not their capped
+      top 50. Y is played but ranks outside the cap, so an exclusion built from
+      int_user_top_artists would recommend an artist this user already listens
+      to -- the single most obvious way for this model to look broken.
+    given:
+      - input: ref('int_user_top_artists')
+        rows:
+          - {user_id: 'u1', artist_name: 'A'}
+      - input: ref('rpt_similar_artists')
+        rows:
+          - {artist_name: 'A', similar_artist: 'X', similarity: 0.9}
+          - {artist_name: 'A', similar_artist: 'Y', similarity: 0.8}
+      - input: ref('unified_listen_events')
+        rows:
+          - {user_id: 'u1', artist_name: 'A'}
+          - {user_id: 'u1', artist_name: 'Y'}
+    expect:
+      rows:
+        - {user_id: 'u1', artist_name: 'X', score: 0.9, n_anchors: 1, top_anchor: 'A', rec_rank: 1}
+
+  - name: test_score_sums_across_anchors_and_names_the_strongest
+    model: rpt_recommendations
+    description: >
+      Two of this user's artists both point at X, so X scores the sum and
+      n_anchors is 2. The two anchors are equally similar, so top_anchor must
+      fall back to alphabetical rather than whichever row arrived first --
+      top_anchor is user-facing copy ("because you listen to A").
+    given:
+      - input: ref('int_user_top_artists')
+        rows:
+          - {user_id: 'u1', artist_name: 'A'}
+          - {user_id: 'u1', artist_name: 'B'}
+      - input: ref('rpt_similar_artists')
+        rows:
+          - {artist_name: 'A', similar_artist: 'X', similarity: 0.3}
+          - {artist_name: 'B', similar_artist: 'X', similarity: 0.3}
+      - input: ref('unified_listen_events')
+        rows:
+          - {user_id: 'u1', artist_name: 'A'}
+          - {user_id: 'u1', artist_name: 'B'}
+    expect:
+      rows:
+        - {user_id: 'u1', artist_name: 'X', score: 0.6, n_anchors: 2, top_anchor: 'A', rec_rank: 1}
+
+  - name: test_recommendations_are_capped_per_user
+    model: rpt_recommendations
+    description: 'Cap of 1: only the highest-scoring candidate survives.'
+    overrides:
+      vars:
+        graph_top_recommendations: 1
+    given:
+      - input: ref('int_user_top_artists')
+        rows:
+          - {user_id: 'u1', artist_name: 'A'}
+      - input: ref('rpt_similar_artists')
+        rows:
+          - {artist_name: 'A', similar_artist: 'STRONG', similarity: 0.9}
+          - {artist_name: 'A', similar_artist: 'WEAK',   similarity: 0.1}
+      - input: ref('unified_listen_events')
+        rows:
+          - {user_id: 'u1', artist_name: 'A'}
+    expect:
+      rows:
+        - {user_id: 'u1', artist_name: 'STRONG', score: 0.9, n_anchors: 1, top_anchor: 'A', rec_rank: 1}
+
+  - name: test_placeholder_artist_names_never_enter_the_graph
+    model: int_user_top_artists
+    description: >
+      ListenBrainz carries literal placeholders as artist names. Measured on
+      the 30-dump build: '<unknown>' is in 105 users' top 50, and the four
+      placeholders below were recommended to 67 users -- "because you listen
+      to Radiohead, try Various Artists".
+
+      Filtered HERE rather than in rpt_recommendations because everything
+      downstream routes through this model: filtering at the end would still
+      leave them as anchors, and one guard at the source covers both.
+    given:
+      - input: ref('unified_listen_events')
+        rows:
+          - {user_id: 'u1', artist_name: 'Various Artists'}
+          - {user_id: 'u1', artist_name: '<unknown>'}
+          - {user_id: 'u1', artist_name: 'Real Band'}
+      - input: ref('fct_artist_daily')
+        rows:
+          - {artist_name: 'Various Artists', play_count: 999}
+          - {artist_name: '<unknown>', play_count: 999}
+          - {artist_name: 'Real Band', play_count: 1}
+    expect:
+      rows:
+        - {user_id: 'u1', artist_name: 'Real Band', play_count: 1, user_rank: 1}
+
+  - name: test_a_listenbrainz_user_named_me_does_not_merge_into_the_personal_history
+    model: int_user_top_artists
+    description: >
+      'me' is the personal listener's user_id, and user_id alone is the key
+      here -- deliberately, because the personal history spans two sources
+      (spotify and lastfm-api) and keying on (source, user_id) would split one
+      person into two listeners.
+
+      The cost of that choice is a collision: fct_sessions and dim_users both
+      carry (source, user_id) precisely because nothing stops a ListenBrainz
+      account being named 'me'. Such a stranger's listens would become this
+      person's anchors, and slack_bot filters WHERE user_id = 'me' with no way
+      to tell. Measured on dump 2638: no such account exists today, so this is
+      latent rather than live -- which is exactly when it is cheap to close.
+    given:
+      - input: ref('unified_listen_events')
+        rows:
+          - {user_id: 'me', source: 'spotify',      artist_name: 'Mine'}
+          - {user_id: 'me', source: 'listenbrainz', artist_name: 'Strangers'}
+      - input: ref('fct_artist_daily')
+        rows:
+          - {artist_name: 'Mine', play_count: 5}
+          - {artist_name: 'Strangers', play_count: 5}
+    expect:
+      rows:
+        - {user_id: 'me', artist_name: 'Mine', play_count: 1, user_rank: 1}

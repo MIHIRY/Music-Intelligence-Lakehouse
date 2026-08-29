@@ -28,6 +28,46 @@ sources:
         meta:
           external_location: "read_parquet('{{ env_var('LB_SILVER_DIR', '/opt/airflow/dags/spotify/platform/silver') }}/dim_artists_genre.parquet')"
 
+      - name: artist_communities
+        description: >
+          Artist -> taste community, from operators/artist_communities.py
+          (Louvain over the top-5k similarity graph). Measured 2026-08-28:
+          4,663 artists in 29 communities over 53,118 undirected edges.
+
+          WRITTEN AFTER dbt RUNS, deliberately. The DAG orders
+          detect_artist_communities between dbt_test and export_marts, so this
+          file is always the PREVIOUS run's partition -- one day stale by
+          design. Making dbt wait for it would mean two dbt invocations per
+          DAG run against a single-writer database.
+
+          Absent until the task has run once, so dim_artist_communities probes
+          with glob() before reading it.
+        meta:
+          external_location: "read_parquet('{{ env_var('LB_SILVER_DIR', '/opt/airflow/dags/spotify/platform/silver') }}/artist_communities.parquet')"
+
+      - name: user_first_seen
+        description: >
+          Per-user TRUE first listen, from a census of the 191 GiB full export
+          (dump 2593, cut 2026-07-12): 82,342 users, 2002-10-01 to 2026-07-11.
+
+          This is the ONLY birth event this dataset has. Every other
+          "first seen" -- dim_users.first_seen included -- is just the earliest
+          listen an incremental dump happened to carry, which is why
+          rpt_retention_rolling exists and rpt_cohort_retention could not be
+          built until this file did.
+
+          Keyed on lb_user_id, the numeric id. silver.listens carries it
+          alongside user_id; stg_lb_listens drops it, so rpt_cohort_retention
+          reads this source's partner column straight from silver.listens.
+
+          NOT in git (.local/ is gitignored) and expensive to re-earn -- a
+          191 GiB transfer via .local/full_export_first_seen.py. local_dev.py
+          writes an empty stand-in when it is missing so the cohort model
+          builds EMPTY rather than failing the whole run.
+        meta:
+          # env_var called directly here -- see the note on silver.listens.
+          external_location: "read_parquet('{{ env_var('LB_SILVER_DIR', '/opt/airflow/dags/spotify/platform/silver') }}/dim_user_first_seen.parquet')"
+
   - name: personal
     description: 'The existing hourly Spotify pipeline, read live over ATTACH'
     database: pg

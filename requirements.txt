@@ -24,6 +24,13 @@ pendulum==2.1.2
 duckdb==1.5.5
 zstandard==0.24.0
 
+# --- Recommendation graph (Phase 4) ---
+# Louvain community detection over the artist similarity graph. Pure Python,
+# no compiled extension, no scipy requirement for what operators/
+# artist_communities.py uses -- the only part of Phase 4 that is not a dbt
+# model, because Louvain is an iterative rebalancing loop rather than a SELECT.
+networkx==3.5
+
 # --- dbt ---
 # Two adapters run against ONE dbt-core in this image: dbt-postgres for the
 # existing hourly personal project (operators/dbt/) and dbt-duckdb for the

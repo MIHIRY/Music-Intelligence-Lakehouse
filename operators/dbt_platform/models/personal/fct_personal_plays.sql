@@ -186,7 +186,13 @@ combined as (
     cross join span s
     -- The cut-over. Strict inequalities on both sides: a play landing exactly
     -- on a span boundary is already represented by the export row it mirrors.
-    where a.listened_at < s.span_start
+    -- span_start is NULL when the export is absent: min() over zero rows is
+    -- NULL, and `x < NULL or x > NULL` is NULL, which the WHERE drops. Without
+    -- this guard a missing export does not degrade the fact to "stg_songs
+    -- only" as the header promises -- it empties the fact completely, and
+    -- every personal mart and Copilot answer with it.
+    where s.span_start is null
+       or a.listened_at < s.span_start
        or a.listened_at > s.span_end
 
 ),
@@ -201,6 +207,13 @@ lastfm_genres as (
     select artist_name, artist_genre
     from {{ source('silver', 'artists_genre') }}
     where artist_genre is not null
+    -- Collapsed to one row per artist, exactly as dim_artist_genre does.
+    -- genre_backfill.write_dim enforces no uniqueness and APPENDS previously
+    -- resolved artists to freshly fetched ones, so a top-up run is precisely
+    -- when a duplicate would appear -- and a duplicate here fans out every
+    -- play by that artist, inflating counts and minutes until someone
+    -- notices the grain test going red.
+    qualify row_number() over (partition by artist_name order by artist_genre) = 1
 
 ),
 

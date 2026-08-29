@@ -80,6 +80,28 @@ vars:
   # Below this it is a drop candidate. The band between the two is 'review'.
   personal_drop_completion_rate: 0.10
 
+  # --- Phase 4 Recommendation Graph ---
+  # THESE ARE THE BOUNDS, and they are not tuning knobs. A co-occurrence
+  # self-join is unbounded by default: it does not run slowly, it fails to
+  # finish, and its output can exceed its input. Every one of these caps is
+  # applied BEFORE the join, never as a filter after it.
+  graph_user_top_artists: 50       # artists per user entering the self-join.
+                                   # 50 caps each user at C(50,2)=1,225 pairs;
+                                   # uncapped, one heavy user emits millions.
+  graph_global_top_artists: 50000  # artists eligible at all, by lifetime plays
+  graph_min_pair_users: 5          # a pair needs this many distinct users
+  graph_top_neighbours: 20         # neighbours kept per artist
+  graph_top_recommendations: 20    # recommendations kept per user
+  # Deterministic user sample for the MANDATORY PERFORMANCE GATE. 100 = no
+  # sampling. Set to 5 to size the full run before attempting it. It filters
+  # USERS, not rows, so pair cardinality scales the way the real thing will.
+  graph_user_sample_pct: 100
+  # Literal placeholders ListenBrainz carries as artist names. Measured on the
+  # 30-dump build: these four were recommended to 67 users before the filter,
+  # and '<unknown>' sat in 105 users' top 50. Excluded at the source so they
+  # are neither recommended NOR used as anchors.
+  graph_excluded_artists: ['<unknown>', 'Unknown', 'Unknown Artist', 'Various Artists']
+
   exported_marts:
     - name: fct_artist_daily
       # Measured: the unwindowed table grows ~1.5M rows per dump and would
@@ -112,6 +134,27 @@ vars:
     # answer "trending artists in the genres I like" -- that needs the genre of
     # artists the user has never played, which no other exported mart carries.
     - name: dim_artist_genre
+    # Chat B, 2026-08-28. 267 rows, one per (cohort_month, cohort_kind). No
+    # `where` -- the whole point is cohorts older than any window. Supersedes
+    # the note in schema.yml that called cohort retention unbuildable: the
+    # 191 GiB full-export census (dim_user_first_seen) is what made it real.
+    - name: rpt_cohort_retention
+    # --- Phase 4 Recommendation Graph ---
+    # Both MUST be here. The Copilot's recommend_trending_for_me reads
+    # rpt_recommendations from Postgres; nothing reads the DuckDB file.
+    # int_user_top_artists and fct_artist_pairs are deliberately absent -- an
+    # intermediate and a fact respectively.
+    #
+    # Measured on the 30-dump build: 225,978 and 725,137 rows, the same order
+    # as the windowed fct_artist_daily export (727,923 rows / 64 MB). Both ship
+    # unwindowed; if that ever costs too much, window rpt_recommendations on
+    # rec_rank rather than dropping users.
+    - name: rpt_similar_artists
+    - name: rpt_recommendations
+    # The Louvain partition. Small (~4.7k rows) and it is the ONLY way the
+    # taste communities reach anybody: the DAG writes them to Silver Parquet,
+    # and nothing outside Airflow opens either the Parquet or the DuckDB file.
+    - name: dim_artist_communities
     # fct_sessions is deliberately NOT exported, for the same reason
     # unified_listen_events is not: it is a FACT, ~7.9M rows and growing with
     # every dump, and this list is aggregates only. Phase 4 should read it

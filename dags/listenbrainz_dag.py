@@ -198,6 +198,46 @@ def backfill_artist_genres(**context):
     return stats["matched"]
 
 
+def detect_artist_communities(**context):
+    """Partition the artist similarity graph into taste communities.
+
+    A PythonOperator, not a BashOperator: this is the one Phase 4 component
+    that is not a dbt model, so there is no dbt invocation to shell out to and
+    none of the LB_*/SPOTIFY_PG_* env the dbt tasks need. It imports networkx
+    from Airflow's own interpreter -- pure Python, no protobuf, so it does not
+    reopen the dependency problem that put dbt in /opt/dbt-venv.
+
+    WHERE IT SITS AND WHY. After dbt_test, so the graph it reads has been
+    tested rather than merely built. Before export_marts_to_postgres, because
+    both of those tasks open the DuckDB file and it is single-writer.
+
+    Measured 2026-08-28: opening read-only while another process holds the
+    file is REFUSED with a lock error -- it does not return a stale read. So
+    if this ever ran beside a dbt task it would fail loudly, not corrupt
+    anything, and read_only additionally forbids this task from writing at
+    all. The sequential placement is what makes it succeed; read_only is what
+    makes a future re-ordering fail safely instead of silently.
+    IMPORTED INSIDE THE CALLABLE, not at module scope. This is the only module
+    in the DAG that needs a third-party package Airflow's image does not
+    already ship (networkx). A top-level import makes a missing dependency a
+    DAG-PARSE failure -- the whole DAG vanishes from the UI and ingestion stops
+    -- instead of a single red task. Same class of mistake as passing `env` to
+    an airflow-dbt operator, and the same blast radius.
+    """
+    import artist_communities as ac
+
+    return ac.build_artist_communities(
+        duckdb_path=f"{PLATFORM_ROOT}/platform.duckdb",
+        silver_dir=f"{PLATFORM_ROOT}/silver",
+        top_artists=int(Variable.get("LB_COMMUNITY_TOP_ARTISTS", default_var="5000")),
+        # NOT a Variable. Louvain visits nodes in random order, so the seed is
+        # what makes community_id stable from one night to the next; exposing
+        # it as a knob invites someone to change it and silently reshuffle
+        # every id.
+        seed=42,
+    )["communities"]
+
+
 with DAG(
     dag_id="listenbrainz_dag",
     schedule_interval="0 3 * * *",
@@ -252,6 +292,11 @@ with DAG(
         append_env=True,
     )
 
+    artist_communities = PythonOperator(
+        task_id="detect_artist_communities",
+        python_callable=detect_artist_communities,
+    )
+
     export_marts = BashOperator(
         task_id="export_marts_to_postgres",
         bash_command=(
@@ -294,6 +339,7 @@ with DAG(
         >> genre_backfill
         >> dbt_run
         >> dbt_test
+        >> artist_communities
         >> export_marts
         >> export_personal_marts
         >> end_task

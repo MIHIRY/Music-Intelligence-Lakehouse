@@ -98,7 +98,8 @@ class TestScopeRouting:
         # Constants, not literal schema names, are what the functions actually
         # reference -- resolve them the same way the module does.
         for const in ("ARTIST_DAILY", "ARTIST_GROWTH", "ARTIST_LIFECYCLE",
-                      "ARTIST_LOYALTY", "DISCOVERY", "RETENTION", "ARTIST_GENRE"):
+                      "ARTIST_LOYALTY", "DISCOVERY", "RETENTION", "ARTIST_GENRE",
+                      "COHORTS", "RECOMMENDATIONS"):
             assert f"{{{const}}}" not in src, f"{name} reads global {const}"
 
     @pytest.mark.parametrize("name", [n for n in TOOL_NAMES if n.startswith("global_")])
@@ -132,7 +133,8 @@ class TestScopeRouting:
 
     def test_global_table_constants_point_at_the_gold_schema(self):
         for const in (db.ARTIST_DAILY, db.ARTIST_GROWTH, db.ARTIST_LIFECYCLE,
-                      db.ARTIST_LOYALTY, db.DISCOVERY, db.RETENTION, db.ARTIST_GENRE):
+                      db.ARTIST_LOYALTY, db.DISCOVERY, db.RETENTION, db.ARTIST_GENRE,
+                      db.COHORTS, db.RECOMMENDATIONS):
             assert const.startswith("gold."), const
 
 
@@ -258,6 +260,112 @@ class TestSystemPrompt:
     def test_it_carries_todays_date(self):
         from datetime import datetime
         assert datetime.now().date().isoformat() in claude._system_prompt()
+
+
+class TestPhase4RecommendationSwap:
+    """recommend_trending_for_me kept its name, its parameters and their
+    defaults while its body moved from the genre bridge to the co-occurrence
+    graph. The interface is what the system prompt, the tool schema and every
+    already-asked question depend on, so a swap that changed it would break
+    them all silently -- the tool would still exist and still return rows."""
+
+    SRC = staticmethod(lambda: inspect.getsource(db.recommend_trending_for_me))
+
+    def test_candidates_come_from_the_graph_not_the_lifecycle_table(self):
+        src = self.SRC()
+        assert "{RECOMMENDATIONS}" in src, "does not read the recommendation graph"
+        # The lifecycle table is still read, but only as annotation. If it is
+        # ever back in the FROM clause, the genre-bridge body has returned and
+        # the graph is being ignored.
+        assert "FROM {ARTIST_LIFECYCLE}" not in src, (
+            "lifecycle is driving selection again; it must only be joined for context"
+        )
+
+    def test_the_signature_did_not_change(self):
+        """The schema in claude.py declares these three by name. A rename here
+        is a TypeError in Slack, at question time, not at import time."""
+        params = inspect.signature(db.recommend_trending_for_me).parameters
+        assert list(params) == ["limit", "lookback_months", "min_listeners"]
+        assert params["limit"].default == 15
+        assert params["lookback_months"].default == 12
+        assert params["min_listeners"].default == 50
+
+    def test_it_still_excludes_artists_already_played(self):
+        """The graph excludes everything 'me' has played in
+        unified_listen_events -- but 'me' reaches that fact only through
+        stg_personal_listens, which reads staging.stg_songs. The Extended
+        Streaming History export lives in models/personal/ and never joins the
+        union, so 2020-12-11 to 2024-10-19 is invisible to the graph's
+        exclusion. fct_personal_plays covers both halves; this anti-join is
+        what stops the bot recommending artists off the export as if they were
+        new."""
+        src = self.SRC()
+        assert "{PLAYS}" in src
+        assert "NOT IN (SELECT artist_name FROM my_artists)" in src
+
+    def test_the_mart_is_read_at_its_own_grain_not_re_aggregated(self):
+        """rpt_recommendations is grained (user_id, artist_name) -- plan.md's
+        frozen contract. A rollup here would defend against a duplicate the
+        grain forbids, and it would cost top_anchor and n_anchors, which cannot
+        survive a GROUP BY that does not carry them.
+
+        Comment lines are stripped first, the same way
+        test_no_query_reads_raw_spotify_songs_or_spotify_genres does it: the
+        docstring and the SQL comments legitimately name the aggregate to
+        explain why it is gone, and a bare substring check would forbid
+        documenting the fix."""
+        sql = "\\n".join(
+            line for line in self.SRC().splitlines()
+            if not line.strip().startswith(("--", "#"))
+        )
+        assert "MAX(score)" not in sql, "re-aggregating a mart already unique on the grain"
+        assert "GROUP BY artist_name" not in sql
+
+    def test_it_surfaces_the_anchor_that_produced_each_pick(self):
+        """'X, because you listen to Y' is the answer the genre bridge could
+        never give. If top_anchor stops being selected the tool still returns
+        rows and the answers quietly get worse."""
+        src = self.SRC()
+        assert "top_anchor" in src
+        assert "n_anchors" in src
+
+    def test_it_keeps_the_marts_own_ranking(self):
+        """rec_rank is computed per user inside the mart. Re-deriving an order
+        from score alone would disagree with it wherever the mart broke a tie
+        differently, so the same question would rank differently in the bot
+        than in the warehouse."""
+        assert "ORDER BY r.rec_rank" in self.SRC()
+
+    def test_the_annotation_joins_are_all_left_joins(self):
+        """Genre is null for the 3% Last.fm cannot classify, and the loyalty
+        mart drops artists under its own listener floor. An inner join onto
+        either would delete valid recommendations for want of a caption."""
+        src = self.SRC()
+        inner = re.findall(r"(?<!LEFT )JOIN", src)
+        assert inner == [], f"{len(inner)} inner join(s) in an annotation-only join list"
+
+
+class TestCohortRetentionTool:
+    def test_it_reads_the_cohort_mart(self):
+        assert "{COHORTS}" in inspect.getsource(db.global_cohort_retention)
+
+    def test_it_never_surfaces_the_post_export_bucket(self):
+        """Those users are visible only BECAUSE they listened inside the
+        window, so they survive at ~99% by construction. The row belongs in the
+        mart, where the population reconciles; handing it to Claude would hand
+        it a 99% retention headline with no way to know it is an artefact."""
+        src = inspect.getsource(db.global_cohort_retention)
+        assert "cohort_kind = 'census'" in src
+
+    def test_the_schema_says_it_is_not_a_d30_curve(self):
+        """Cohorts span 2002-2026 and the dense window is ~30 days at the end,
+        so no cohort's first weeks are observable. Without this the bot will
+        describe survival as 30-day retention, which is a different number."""
+        tool = next(t for t in claude.TOOLS if t["name"] == "global_cohort_retention")
+        assert "D1/D7/D30" in tool["description"]
+
+    def test_the_system_prompt_carries_the_same_caveat(self):
+        assert "still active today" in claude._system_prompt()
 
 
 def _boom(*args, **kwargs):

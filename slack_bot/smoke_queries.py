@@ -70,6 +70,11 @@ CALLS = [
     ("global_artist_loyalty", {"limit": 3}),
     ("global_discovery_trend", {"limit": 3}),
     ("global_retention", {"limit": 3}),
+    # gold.rpt_cohort_retention is the newest table in the set and the only one
+    # no other call touches -- cohort_kind, months_since_cohort and
+    # survival_rate reach Slack unchecked otherwise. test_slack_bot_db.py
+    # cannot cover it: that suite never executes SQL.
+    ("global_cohort_retention", {"limit": 3}),
     ("recommend_trending_for_me", {"limit": 5}),
 ]
 

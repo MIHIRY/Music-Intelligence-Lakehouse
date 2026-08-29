@@ -33,8 +33,17 @@ The ingest and genre tasks *are* imported by the DAG, so these go in Airflow's
 own environment:
 
 ```bash
-pip install duckdb==1.5.5 zstandard==0.24.0
+pip install duckdb==1.5.5 zstandard==0.24.0 networkx==3.5
 ```
+
+`networkx` is for `detect_artist_communities` (Louvain over the artist
+similarity graph). Pure Python, no compiled extension and no protobuf, so it
+does not reopen the dependency problem that put dbt in `/opt/dbt-venv`.
+
+Miss it and the DAG still parses -- `dags/listenbrainz_dag.py` imports
+`artist_communities` INSIDE the task callable precisely so a missing
+dependency is one red task rather than a DAG-parse failure that takes ingest
+down with it. You get an `ImportError` on `detect_artist_communities` only.
 
 `apache-airflow-providers-postgres` is **pinned to 5.14.0** in
 `requirements.txt`. `PostgresOperator` was removed in 6.x and

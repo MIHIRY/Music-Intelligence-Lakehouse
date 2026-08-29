@@ -45,6 +45,8 @@ def _system_prompt() -> str:
         "totals do not add up to the play total, that gap is the reason.\n"
         "- Global retention can be null for recent weeks, meaning not yet observable. Report "
         "that as unknown, never as zero.\n"
+        "- Cohort survival is measured against ONE observation window, not per-cohort D30. Say a "
+        "cohort is 'still active today'; never call it 30-day or 90-day retention.\n"
         "\n"
         f"Today's local date is {today}. Interpret 'this month', 'last year', 'last 30 days' "
         "against it and pass explicit YYYY-MM-DD ranges to the tools.\n"
@@ -378,13 +380,45 @@ TOOLS = [
             },
         },
     },
+    {
+        "name": "global_cohort_retention",
+        "description": (
+            "Survival by signup cohort: of the users whose FIRST-EVER listen was in month M, the "
+            "share still listening in the current observation window. months_since_cohort is how "
+            "long ago that cohort started -- use it as the x-axis. "
+            "This is NOT a D1/D7/D30 curve and cannot be turned into one: cohorts run from 2002 to "
+            "now while the data only observes the last ~30 days densely, so no cohort's own first "
+            "weeks are visible. Say 'still active today', not 'retained at 30 days'. "
+            "Cohort months come from a full-export census of true first listens, so unlike every "
+            "other first-seen date in this data they are real signup dates. "
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "min_cohort_size": {
+                    "type": "integer",
+                    "description": (
+                        "Skip cohorts smaller than this (default 50). The 2002-2005 cohorts hold a "
+                        "handful of users each, so their survival rate is 0% or 100% by accident."
+                    ),
+                },
+                "limit": {"type": "integer", "description": "Max cohort months, newest first (default 24, capped at 200)."},
+            },
+        },
+    },
     # --- Cross-scope ------------------------------------------------------
     {
         "name": "recommend_trending_for_me",
         "description": (
-            "Globally rising artists in the genres this person actually listens to, excluding "
-            "everyone they already play. This is the tool for 'recommend trending artists related to "
-            "my taste' -- it is the only one that reads both scopes. "
+            "Artists to recommend to this person, from co-listening: who else plays the artists "
+            "they play, and what those people play that they do not. Already-played artists are "
+            "excluded. This is the tool for 'recommend me something' or 'artists like the ones I "
+            "listen to' -- it is the only one that reads both scopes. "
+            "The list arrives already ranked -- keep its order. because_you_listen_to names the "
+            "artist of theirs that led to each pick, so say WHY: 'X, because you listen to Y'. "
+            "artist_genre, my_share_of_that_genre and the global_* columns are further context, "
+            "not what chose the artist -- a null genre or null global column is normal and is "
+            "not a reason to drop an artist from the answer. "
         ),
         "input_schema": {
             "type": "object",

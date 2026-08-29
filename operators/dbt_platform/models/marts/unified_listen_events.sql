@@ -56,8 +56,20 @@ select
 from combined
 left join genres using (artist_name)
 
--- Deduplicate on the grain. Payloads of colliding rows are identical, so
--- which row survives is immaterial; the ordering only makes it deterministic.
+-- Deduplicate on the grain.
+--
+-- MEASURED ACROSS ALL 30 DUMPS, 2026-08-28: 141,663,241 Silver rows in,
+-- 137,284,227 out -- 4,379,014 removed (3.091%) across 1,612,431 colliding
+-- keys. The "~0.003% overlap" figure elsewhere is ONE ADJACENT PAIR; the
+-- corpus figure is three orders of magnitude larger, and one listen was
+-- re-shipped in as many as NINE dumps. Size Gold from this, not from Bronze.
+--
+-- 99.965% of those keys carry byte-identical payloads, so for them the
+-- ordering below only makes the choice deterministic. 565 keys do NOT: their
+-- rows differ on track_name/album_name/duration_ms/spotify_id, and there the
+-- order by is genuinely picking a winner. That is 565 rows in 137M and needs
+-- no resolution rule -- but an earlier version of this comment claimed
+-- differing payloads were impossible, and they are not.
 qualify row_number() over (
     partition by source, user_id, listened_at, recording_msid
     order by track_name, album_name

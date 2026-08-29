@@ -54,6 +54,10 @@ ARTIST_LOYALTY = "gold.rpt_artist_loyalty"
 DISCOVERY = "gold.rpt_discovery"
 ARTIST_GENRE = "gold.dim_artist_genre"
 RETENTION = "gold.rpt_retention_rolling"
+COHORTS = "gold.rpt_cohort_retention"
+# Phase 4. Replaces the genre-bridge body of recommend_trending_for_me;
+# the tool name and signature are unchanged, so nothing else moves.
+RECOMMENDATIONS = "gold.rpt_recommendations"
 
 # Every personal date filter uses listened_at_local, never listened_at. The
 # history spans India (2020-2023) and the US (2024); on UTC a play at 00:30
@@ -506,23 +510,71 @@ def global_retention(limit: int = 20):
     """, (_cap(limit),))
 
 
+def global_cohort_retention(limit: int = 24, min_cohort_size: int = 50):
+    """Survival by TRUE birth cohort: of the users whose first-ever listen was
+    in month M, the share still listening in the observation window.
+
+    CENSUS COHORTS ONLY. rpt_cohort_retention also carries a `post_export`
+    bucket -- users who arrived after the census cut, whose survival is ~99% by
+    construction because they are only visible at all through listens inside
+    the window. It is in the mart so the population reconciles; surfacing it
+    here would hand Claude a 99% "retention" figure with no way to know it is
+    an artefact.
+
+    NOT a D1/D7/D30 curve. Cohorts run 2002-2026 while the dumps observe ~30
+    dense days at the end, so no cohort's own first weeks are visible. What is
+    measurable is survival against tenure -- months_since_cohort is the x-axis.
+    """
+    return _run_query(f"""
+        SELECT cohort_month, months_since_cohort, cohort_size, active_users,
+               ROUND(survival_rate::numeric, 4) AS survival_rate
+        FROM {COHORTS}
+        WHERE cohort_kind = 'census'
+          AND cohort_size >= %s
+        ORDER BY cohort_month DESC
+        LIMIT %s
+    """, (max(0, int(min_cohort_size or 0)), _cap(limit)))
+
+
 # =======================================================================
 # Cross-scope
 # =======================================================================
 
 def recommend_trending_for_me(limit: int = 15, lookback_months: int = 12,
                               min_listeners: int = 50):
-    """Globally rising artists in the genres this person actually listens to,
-    excluding everyone they already play.
+    """Artists the co-listening graph recommends for this person, excluding
+    everyone they already play.
 
-    The join is at the artist-summary level -- my genre mix against the global
-    lifecycle table -- not a co-occurrence graph. Both sides are already
-    aggregated in Postgres, so this costs one query rather than a similarity
-    build over 141M listens.
+    PHASE 4 SWAPPED THE BODY, NOT THE INTERFACE. The name, the parameters and
+    their defaults are unchanged, so the tool schema, the system prompt and
+    every question already phrased against it keep working. What changed is
+    where the candidates come from:
 
-    Genre is the bridge because it is the only attribute both scopes share:
-    the personal export has no artist_id and ListenBrainz has no genre of its
-    own (the dim is Last.fm-backfilled by artist name for both).
+        was  -- my genre MIX against gold.rpt_artist_lifecycle risers. Genre
+                was the bridge because it was the only attribute both scopes
+                shared, and it is coarse: "alternative rock" is millions of
+                artists, so the ranking fell back to global popularity.
+        now  -- gold.rpt_recommendations, built from artist co-occurrence over
+                141M listens: neighbours of the artists this person actually
+                plays, by who else plays them. 'me' is a user_id there like any
+                other, with no special-case path.
+
+    Genre and lifecycle are still read, now as ANNOTATION rather than as the
+    selection mechanism -- an answer that says "and this is 22% of your
+    listening" is a better answer than a bare list, and it costs a hash join
+    against tables already in Postgres.
+
+    THE {PLAYS} ANTI-JOIN IS NOT REDUNDANT with the model's own exclusion, and
+    the reason is a gap between the two halves of the personal history, not a
+    weakness in the graph. rpt_recommendations excludes every artist the user
+    has played in unified_listen_events -- all of them, not just their top 50.
+    But 'me' enters that fact through stg_personal_listens, which reads
+    staging.stg_songs and NOTHING ELSE. The Extended Streaming History export
+    lives in models/personal/ and never joins the union, so 2020-12-11 to
+    2024-10-19 -- the entire period where this person's listening is richest --
+    is invisible to the graph's exclusion. fct_personal_plays carries both
+    halves. Without this anti-join the bot would recommend artists off the
+    export as if they were new.
     """
     return _run_query(f"""
         WITH my_genres AS (
@@ -549,22 +601,44 @@ def recommend_trending_for_me(limit: int = 15, lookback_months: int = 12,
         genre_of AS (
             SELECT artist_name, artist_genre FROM {ARTIST_GENRE}
         )
-        SELECT l.artist_name,
+        -- READ STRAIGHT FROM THE MART, NO ROLLUP. rpt_recommendations is
+        -- grained (user_id, artist_name) -- see plan.md's frozen Phase 4
+        -- contract -- so 'me' has at most one row per artist and there is
+        -- nothing to collapse. An earlier version wrapped this in
+        -- MAX(score) GROUP BY artist_name on the assumption that the mart was
+        -- grained per (source, user_id) and that this person's two sources
+        -- ('spotify' and the 'lastfm-api' backfill) would each contribute a
+        -- row. They do not: int_user_top_artists carries no source column.
+        -- That aggregate defended against a duplicate the grain forbids, and
+        -- it cost the three explainability columns below, which cannot
+        -- survive a GROUP BY that does not include them.
+        SELECT r.artist_name,
+               -- top_anchor is the whole reason this reads better than the
+               -- genre bridge it replaced: a recommendation that names the
+               -- artist it came from is one the person can judge.
+               r.top_anchor AS because_you_listen_to,
+               r.n_anchors  AS matched_this_many_of_my_artists,
+               ROUND(r.score::numeric, 4) AS recommendation_score,
                g.artist_genre,
                mg.my_share AS my_share_of_that_genre,
                l.status,
-               l.total_plays AS global_plays,
                l.recent_plays AS global_recent_plays,
                lo.distinct_listeners AS global_listeners,
                ROUND(lo.repeat_listener_ratio::numeric, 3) AS global_loyalty
-        FROM {ARTIST_LIFECYCLE} l
-        JOIN genre_of  g  ON g.artist_name = l.artist_name
-        JOIN my_genres mg ON mg.artist_genre = g.artist_genre
-        LEFT JOIN {ARTIST_LOYALTY} lo ON lo.artist_name = l.artist_name
-        WHERE l.status IN ('emerging', 'peaking')
-          AND l.artist_name NOT IN (SELECT artist_name FROM my_artists)
+        FROM {RECOMMENDATIONS} r
+        -- Every join below is LEFT. The graph, not genre, decides who is
+        -- recommended: an artist Last.fm could not classify (3% of them) or
+        -- one below the loyalty mart's listener floor is still a valid
+        -- recommendation, and an inner join would silently drop them.
+        LEFT JOIN genre_of  g  ON g.artist_name = r.artist_name
+        LEFT JOIN my_genres mg ON mg.artist_genre = g.artist_genre
+        LEFT JOIN {ARTIST_LIFECYCLE} l  ON l.artist_name  = r.artist_name
+        LEFT JOIN {ARTIST_LOYALTY}   lo ON lo.artist_name = r.artist_name
+        WHERE r.user_id = 'me'
+          AND r.artist_name NOT IN (SELECT artist_name FROM my_artists)
           AND COALESCE(lo.distinct_listeners, 0) >= %s
-        ORDER BY mg.my_share DESC, l.recent_plays DESC
+        -- rec_rank is the mart's own ordering, already computed per user.
+        ORDER BY r.rec_rank
         LIMIT %s
     """, (max(1, int(lookback_months or 12)), max(0, int(min_listeners or 0)), _cap(limit)))
 
@@ -603,6 +677,7 @@ TOOL_FUNCS = {
     "global_artist_loyalty": global_artist_loyalty,
     "global_discovery_trend": global_discovery_trend,
     "global_retention": global_retention,
+    "global_cohort_retention": global_cohort_retention,
     # cross-scope
     "recommend_trending_for_me": recommend_trending_for_me,
 }

@@ -18,6 +18,11 @@ unit_tests:
   # looks healthy; only the answers change. Pinned in both directions.
   - name: test_completion_follows_reason_end_not_the_skipped_flag
     model: stg_spotify_history
+    # Force the populated branch: this model reads the export only when the
+    # export is on disk, and a fixture cannot reach the empty branch.
+    overrides:
+      vars:
+        personal_history_present: 1
     given:
       - input: source('personal_history', 'streaming_history')
         format: sql
@@ -47,6 +52,11 @@ unit_tests:
   # must fall back to UTC rather than borrow a neighbour's zone or the host's.
   - name: test_local_time_is_derived_per_row_from_conn_country
     model: stg_spotify_history
+    # Force the populated branch: this model reads the export only when the
+    # export is on disk, and a fixture cannot reach the empty branch.
+    overrides:
+      vars:
+        personal_history_present: 1
     given:
       - input: source('personal_history', 'streaming_history')
         format: sql
@@ -92,6 +102,11 @@ unit_tests:
   # ship twice.
   - name: test_podcasts_are_dropped_and_cross_file_duplicates_deduped
     model: stg_spotify_history
+    # Force the populated branch: this model reads the export only when the
+    # export is on disk, and a fixture cannot reach the empty branch.
+    overrides:
+      vars:
+        personal_history_present: 1
     given:
       - input: source('personal_history', 'streaming_history')
         format: sql
@@ -127,6 +142,11 @@ unit_tests:
   # delete every one of them.
   - name: test_a_false_start_and_a_real_play_in_one_second_both_survive
     model: stg_spotify_history
+    # Force the populated branch: this model reads the export only when the
+    # export is on disk, and a fixture cannot reach the empty branch.
+    overrides:
+      vars:
+        personal_history_present: 1
     given:
       - input: source('personal_history', 'streaming_history')
         format: sql
@@ -153,6 +173,11 @@ unit_tests:
   # and it arrives in mixed case ("android" and "Android" both occur).
   - name: test_platform_family_is_normalised_from_the_device_string
     model: stg_spotify_history
+    # Force the populated branch: this model reads the export only when the
+    # export is on disk, and a fixture cannot reach the empty branch.
+    overrides:
+      vars:
+        personal_history_present: 1
     given:
       - input: source('personal_history', 'streaming_history')
         format: sql

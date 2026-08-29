@@ -9,9 +9,74 @@
 -- long the TRACK is, not how long it was played. Nothing in the warehouse
 -- could distinguish a skip from a full listen before this model.
 
+{#
+  THE EXPORT IS OPTIONAL, and read_json_auto is not. A glob that matches no
+  files raises "IO Error: No files found that match the pattern" -- it does not
+  return zero rows -- so on a deploy where nobody copied the export in, this
+  model took the whole nightly build down with it, gold marts included, because
+  export_marts_to_postgres sits downstream of dbt_run.
+
+  Nothing provisions SPOTIFY_HISTORY_DIR: there is no ingest task for it (the
+  export is static) and local_dev.py only warns. So absence is the DEFAULT
+  state of a fresh deploy, not an edge case.
+
+  glob() is the probe because it answers the question without reading anything
+  and returns 0 rows rather than raising. Same shape as the duckdb_tables()
+  probe in stg_personal_listens, for the same reason.
+#}
+{#
+  personal_history_present forces the branch. It exists for dbt unit tests:
+  they inject fixtures by substituting a CTE for the source reference, so in
+  the empty branch -- which references no source at all -- there is nowhere to
+  inject and every unit test on this model returns zero rows. Without this var
+  a deployment with no export does not fail at dbt_run any more, it fails at
+  dbt_test instead, which is the same outage wearing a different hat.
+
+  Left unset in production, where the glob decides.
+#}
+{% set history_glob = env_var('SPOTIFY_HISTORY_DIR', '/opt/airflow/dags/spotify/history') ~ '/Streaming_History_Audio_*.json' %}
+{% set history_files = var('personal_history_present', none) %}
+{% if history_files is none %}
+    {% set history_files = 0 %}
+    {% if execute %}
+        {% set history_files = run_query("select count(*) as n from glob('" ~ history_glob ~ "')").columns[0][0] %}
+    {% endif %}
+{% endif %}
+
 with source as (
 
+{%- if history_files > 0 %}
+
     select * from {{ source('personal_history', 'streaming_history') }}
+
+{%- else %}
+
+    {% if execute %}
+        {{ log("no Streaming_History_Audio_*.json at " ~ history_glob ~ " -- the personal lane builds EMPTY. The models are not broken, they have no input.", info=True) }}
+    {% endif %}
+
+    -- Types pinned to the source's declared column types. A mismatch here
+    -- surfaces as a confusing error in fct_personal_plays rather than as a
+    -- problem with this model.
+    select
+        cast(null as timestamp) as ts,
+        cast(null as bigint)    as ms_played,
+        cast(null as varchar)   as conn_country,
+        cast(null as varchar)   as platform,
+        cast(null as varchar)   as spotify_track_uri,
+        cast(null as varchar)   as master_metadata_track_name,
+        cast(null as varchar)   as master_metadata_album_artist_name,
+        cast(null as varchar)   as master_metadata_album_album_name,
+        cast(null as varchar)   as episode_name,
+        cast(null as varchar)   as reason_start,
+        cast(null as varchar)   as reason_end,
+        cast(null as boolean)   as shuffle,
+        cast(null as boolean)   as skipped,
+        cast(null as boolean)   as offline,
+        cast(null as boolean)   as incognito_mode
+    where false
+
+{%- endif %}
 
 ),
 

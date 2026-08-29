@@ -1,0 +1,122 @@
+version: 2
+
+# True cohort retention, kept in its own file rather than appended to
+# schema.yml: it is the one model in the project whose entire justification is
+# a source the rest of the project does not have, and its caveats are not the
+# left-censoring caveats that govern everything else in Phase 3.
+
+models:
+  - name: rpt_cohort_retention
+    description: >
+      Survival by birth cohort. One row per (cohort_month, cohort_kind): of the
+      users whose TRUE first listen falls in that month, the share still
+      listening during the last `intel_window_days` of ingested data.
+
+      Cohorts come from silver.user_first_seen -- a census of the full export,
+      not an observed first listen -- which is the only reason this model can
+      exist at all. dim_users.first_seen would make every cohort an artefact of
+      when ingestion started.
+
+      NOT a D1/D7/D30 triangle, and never will be. The dumps observe ~30 dense
+      days at the end of a 24-year span, so no cohort's own first week is
+      visible; each new dump adds a day at the front, not history at the back.
+      Survival against tenure is what this data supports.
+
+      The denominator is the census, including users who never appear in any
+      dump -- that absence IS the churn being measured.
+    columns:
+      - name: cohort_month
+        description: 'First day of the month of the user''s true first listen.'
+        tests: [not_null]
+      - name: cohort_kind
+        description: >
+          'census' -- a real birth month from the full export.
+
+          'post_export' -- users present in the dumps but absent from a census
+          cut 2026-07-12, so they arrived after it. Their exact month is
+          unknowable (a new user can backfill listens from 2005 on day one), so
+          they are pooled into one bucket stamped with the cut month rather
+          than dated from their first observed listen. They are only visible
+          because they listened in the window, so their survival_rate is ~1.0
+          by construction -- do not read it as a cohort result. Kept in the
+          grain instead of dropped so cohort_size still reconciles to the
+          population.
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['census', 'post_export']
+      - name: cohort_size
+        description: 'Users born in this cohort, from the census -- not from Silver.'
+        tests: [not_null]
+      - name: active_users
+        description: 'Of those, how many listened inside the observation window.'
+        tests: [not_null]
+      - name: survival_rate
+        description: >
+          active_users / cohort_size. Never null: cohort_size is at least 1 for
+          any row that exists.
+        tests: [not_null]
+      - name: months_since_cohort
+        description: 'Tenure in whole months at the observation window. The x-axis of the survival curve.'
+        tests: [not_null]
+
+# WHY `format: sql` ON EVERY INPUT: both inputs are read_parquet() external
+# locations, which dbt cannot introspect for column types -- plain dict rows
+# fail at compile time with "the relation doesn't exist". Same rule the
+# personal lane's unit tests document at length.
+unit_tests:
+
+  # 1. THE THING THAT MAKES THIS MODEL WORTH BUILDING: a censused user who
+  # stopped listening must still count in the denominator, and a user the
+  # census never saw must not be dated from their first observed listen.
+  - name: test_cohorts_come_from_the_census_and_post_cut_arrivals_are_pooled
+    model: rpt_cohort_retention
+    given:
+      - input: source('silver', 'listens')
+        format: sql
+        rows: |
+          -- u1: censused 2020-03, listened on the last observed day. Survives.
+          select 1::bigint as lb_user_id, timestamp '2026-08-24 12:00:00' as listened_at
+          -- u2: censused 2020-03, last listened in 2021. Churned, and the
+          -- census is what keeps them in the denominator.
+          union all select 2::bigint, timestamp '2021-01-01 00:00:00'
+          -- u99: in the dumps, absent from the census => arrived after the cut.
+          union all select 99::bigint, timestamp '2026-08-20 09:00:00'
+      - input: source('silver', 'user_first_seen')
+        format: sql
+        rows: |
+          select 1::bigint as lb_user_id, timestamp '2020-03-05 10:00:00' as first_seen
+          union all select 2::bigint, timestamp '2020-03-20 10:00:00'
+          -- u3 is censused but appears in NO dump. A model that took its
+          -- denominator from Silver would silently drop them and report the
+          -- 2026-07 cohort as fully retained.
+          union all select 3::bigint, timestamp '2026-07-11 23:00:00'
+    expect:
+      rows:
+        - {cohort_month: '2020-03-01', cohort_kind: 'census', cohort_size: 2, active_users: 1, survival_rate: 0.5, months_since_cohort: 77}
+        - {cohort_month: '2026-07-01', cohort_kind: 'census', cohort_size: 1, active_users: 0, survival_rate: 0.0, months_since_cohort: 1}
+        # Pooled at the cut month, NOT at 2026-08 where their first observed
+        # listen sits, and NOT merged into the census row above it.
+        - {cohort_month: '2026-07-01', cohort_kind: 'post_export', cohort_size: 1, active_users: 1, survival_rate: 1.0, months_since_cohort: 1}
+
+  # 2. THE local_dev / no-census PATH. The parquet is not in git and local_dev
+  # writes an empty stand-in, so this runs on every developer machine that has
+  # not re-earned the 191 GiB transfer. It must build honestly -- everyone
+  # unclassified -- rather than emit zero rows or divide by zero.
+  - name: test_an_empty_census_puts_everyone_in_post_export
+    model: rpt_cohort_retention
+    given:
+      - input: source('silver', 'listens')
+        format: sql
+        rows: |
+          select 1::bigint as lb_user_id, timestamp '2026-08-24 12:00:00' as listened_at
+          union all select 2::bigint, timestamp '2026-08-01 12:00:00'
+      - input: source('silver', 'user_first_seen')
+        format: sql
+        rows: |
+          select cast(null as bigint) as lb_user_id, cast(null as timestamp) as first_seen
+          where false
+    expect:
+      rows:
+        - {cohort_month: '2026-08-01', cohort_kind: 'post_export', cohort_size: 2, active_users: 2, survival_rate: 1.0, months_since_cohort: 0}
