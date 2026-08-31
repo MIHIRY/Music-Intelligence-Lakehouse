@@ -1,6 +1,6 @@
 version: 2
 
-# Session-boundary semantics, pinned. These are the six cases plan.md names,
+# Session-boundary semantics, pinned. These are the six cases that matter,
 # plus one for the source split.
 #
 # The threshold is "gap STRICTLY GREATER THAN 30 minutes opens a session", so a

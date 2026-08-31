@@ -51,3 +51,7 @@ test_dag.py
 platform/
 *.duckdb
 *.duckdb.wal
+
+# Working notes for the build, kept locally and out of the repo.
+plan.md
+CLAUDE.md

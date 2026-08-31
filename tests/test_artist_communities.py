@@ -197,7 +197,7 @@ class TestWriteCommunities:
 
 
 class TestTheContractWithChatA:
-    """plan.md's STEP 0 freezes these names. Renaming one breaks work in
+    """The Phase 4 column contract freezes these names. Renaming one breaks work in
     another chat, which is exactly the failure a test can catch cheaply."""
 
     def test_the_output_columns_are_the_three_that_are_frozen(self):

@@ -340,7 +340,7 @@ class TestPhase4RecommendationSwap:
         assert "NOT IN (SELECT artist_name FROM my_artists)" in src
 
     def test_the_mart_is_read_at_its_own_grain_not_re_aggregated(self):
-        """rpt_recommendations is grained (user_id, artist_name) -- plan.md's
+        """rpt_recommendations is grained (user_id, artist_name) -- the
         frozen contract. A rollup here would defend against a duplicate the
         grain forbids, and it would cost top_anchor and n_anchors, which cannot
         survive a GROUP BY that does not carry them.

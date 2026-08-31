@@ -105,7 +105,7 @@ sources:
   # Read straight from JSON rather than staged to Parquet first: it is 12MB of
   # static history that never changes, so an ingest step would add a file to
   # keep in sync for no gain. Measured: read_json_auto parses all five files
-  # cleanly. (The CLAUDE.md warning that read_json_auto "cannot parse these
+  # cleanly. (The warning that read_json_auto "cannot parse these
   # dumps" is about the ListenBrainz zstd dumps and their unknown
   # brainzplayer_metadata key -- it does not apply here.)
   #

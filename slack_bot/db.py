@@ -26,7 +26,7 @@ marts fixes both by construction.
 
 SCOPE IS IN THE TOOL NAME, not a parameter. Personal tools carry their
 original names, so an unqualified question still lands on personal data --
-plan.md's locked "personal by default". Global tools are all prefixed
+the locked rule of "personal by default". Global tools are all prefixed
 `global_`. A misread scope parameter would silently full-table-scan 141M rows;
 a tool name cannot be half-right.
 """
@@ -602,7 +602,7 @@ def recommend_trending_for_me(limit: int = 15, lookback_months: int = 12,
             SELECT artist_name, artist_genre FROM {ARTIST_GENRE}
         )
         -- READ STRAIGHT FROM THE MART, NO ROLLUP. rpt_recommendations is
-        -- grained (user_id, artist_name) -- see plan.md's frozen Phase 4
+        -- grained (user_id, artist_name) -- see the frozen Phase 4
         -- contract -- so 'me' has at most one row per artist and there is
         -- nothing to collapse. An earlier version wrapped this in
         -- MAX(score) GROUP BY artist_name on the assumption that the mart was

@@ -6,9 +6,9 @@ re-aggregates the graph until modularity stops improving. That is not a SELECT.
 Expressing it in SQL would mean a driver loop issuing a query per pass, which
 is a worse version of what networkx already does in memory.
 
-INPUT IS gold.rpt_similar_artists, whose columns are FROZEN in plan.md's
-"STEP 0 -- FROZEN COLUMN CONTRACT": `artist_name`, `similar_artist`,
-`similarity` (double, cosine, 0..1), `pair_count`, `neighbour_rank`. Only the
+INPUT IS gold.rpt_similar_artists, whose columns are a FROZEN contract:
+`artist_name`, `similar_artist`, `similarity` (double, cosine, 0..1),
+`pair_count`, `neighbour_rank`. Only the
 first three are read here -- neighbour_rank is redundant because the mart is
 already capped at 20 neighbours, and pair_count is explainability for the
 Copilot, not a Louvain input.
@@ -121,7 +121,7 @@ def write_communities(rows, out_path):
     con = duckdb.connect()
     try:
         con.execute("SET enable_progress_bar=false")
-        # Exactly the three columns plan.md freezes for this artifact.
+        # Exactly the three columns frozen for this artifact.
         con.execute(
             "CREATE TABLE dim (artist_name VARCHAR, community_id INTEGER, "
             "community_size INTEGER)"
