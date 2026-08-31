@@ -8,17 +8,17 @@ in plain English from Slack.
 
 ```mermaid
 flowchart TD
-    subgraph L1["Lane 1 · Personal history — hourly"]
+    subgraph L1["Lane 1: Personal history (hourly)"]
         A[Spotify API] --> B[(Postgres<br/>staging)]
         B --> C[dbt-postgres] --> D[(analytical<br/>reporting)]
     end
 
-    subgraph L2["Lane 2 · Personal intelligence — daily"]
+    subgraph L2["Lane 2: Personal intelligence (daily)"]
         E[Extended Streaming<br/>History export] --> F[dbt-duckdb]
         F --> G[(spotify_analytics)]
     end
 
-    subgraph L3["Lane 3 · Platform — daily"]
+    subgraph L3["Lane 3: Platform (daily)"]
         H[ListenBrainz dumps] --> I[Bronze<br/>raw JSON]
         I --> J[Silver<br/>Parquet]
         J --> K[dbt-duckdb] --> L[(gold)]
@@ -30,10 +30,6 @@ flowchart TD
     L --> S
     G --> Q["/spotify Slack bot"]
     L --> Q
-
-    style L1 fill:#e8f4ea,stroke:#2e7d32
-    style L2 fill:#e7f0fb,stroke:#1565c0
-    style L3 fill:#fdf0e3,stroke:#ef6c00
 ```
 
 | | Lane 1 | Lane 2 | Lane 3 |
@@ -52,15 +48,38 @@ taste drift, which Liked Songs to drop · artist growth, lifecycle, loyalty,
 retention, taste communities · and a recommendation graph built from shared
 listeners that says *why* it suggested something.
 
-## Slack bot
+## The Copilot
+
+An on-demand `/spotify` Slack command answers questions in plain English across
+both scopes. DM it or @mention it for multi-turn follow-ups.
 
 ```
 /spotify How many hours did I actually listen to in 2024?
 /spotify Which artists do I abandon most often?
+/spotify Which artists have the most loyal audiences?
 /spotify Recommend trending artists related to my taste
 ```
 
-DM or @mention it for follow-ups. Setup: [`slack_bot/README.md`](slack_bot/README.md).
+Real output from the warehouse. *"Which artists do I abandon most often?"* —
+answerable only because the history export carries `reason_end`:
+
+```json
+{"artist_name": "Plan B",         "plays": 23, "completions": 0, "skip_rate": "0.826"}
+{"artist_name": "Mamta Sharma",   "plays": 23, "completions": 0, "skip_rate": "0.739"}
+{"artist_name": "Michael Jackson","plays": 22, "completions": 0, "skip_rate": "0.409"}
+```
+
+*"Recommend trending artists related to my taste"* — the recommendation graph
+crosses both scopes and says **why** it picked each artist:
+
+```json
+{"artist_name": "Pink Floyd",  "because_you_listen_to": "Radiohead",
+ "recommendation_score": "0.328", "global_listeners": 4799, "status": "peaking"}
+{"artist_name": "David Bowie", "because_you_listen_to": "Radiohead",
+ "recommendation_score": "0.305", "global_listeners": 4220, "status": "peaking"}
+```
+
+Setup: [`slack_bot/README.md`](slack_bot/README.md).
 
 ## Getting started
 
@@ -87,4 +106,13 @@ red test can read as a pass.
 
 **Stack:** Airflow · dbt (Postgres + DuckDB) · PostgreSQL · DuckDB · Superset · Docker · Python
 
-<img width="900" alt="Superset dashboard" src="https://raw.githubusercontent.com/calbergs/spotify-api/refs/heads/master/images/superset_main.png">
+## Dashboards
+
+Superset, reading the exported marts.
+
+<img width="800" alt="Overview" src="images/superset_main.png">
+<img width="800" alt="Top metrics" src="images/superset_top_metrics.png">
+<img width="800" alt="Listening history" src="images/superset_listening_history.png">
+<img width="800" alt="Listening heatmap" src="images/superset_heatmap.png">
+<img width="800" alt="Quarterly trend" src="images/superset_quarterly_trend.png">
+<img width="800" alt="All-time top songs" src="images/superset_all_time_top_songs.png">
