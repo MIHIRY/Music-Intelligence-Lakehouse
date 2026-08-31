@@ -37,6 +37,13 @@ combined as (
 genres as (
     select artist_name, artist_genre
     from {{ source('silver', 'artists_genre') }}
+    -- Deduped for the same reason dim_artist_genre and fct_personal_plays are:
+    -- nothing tests artist_name for uniqueness in the parquet, and a single
+    -- duplicate fans out EVERY listen by that artist across a 137M-row fact,
+    -- silently inflating fct_artist_daily, the loyalty mart, the pair graph
+    -- and every export downstream. A genre top-up backfill is exactly when the
+    -- first duplicate would appear.
+    qualify row_number() over (partition by artist_name order by artist_genre) = 1
 )
 
 select

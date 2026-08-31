@@ -10,6 +10,13 @@ unit_tests:
   # reclassifies tracks and nothing would look wrong.
   - name: test_verdict_thresholds_including_both_boundaries
     model: rpt_personal_track_quality
+    # Force the populated branch. fct_personal_plays and
+    # rpt_personal_track_quality read the optional hourly-pipeline tables only
+    # when they are reachable, and a fixture cannot be injected into a branch
+    # that references no source -- the test would silently return zero rows.
+    overrides:
+      vars:
+        personal_pg_tables_present: 1
     given:
       - input: ref('fct_personal_plays')
         format: sql

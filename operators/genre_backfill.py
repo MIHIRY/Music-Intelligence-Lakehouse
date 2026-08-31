@@ -12,6 +12,7 @@ Live probe of 40 real top artists (2026-08-24): 39/40 resolved, ~2.2 req/s,
 zero HTTP errors. At that rate 50k artists is roughly one overnight run.
 """
 
+import glob
 import json
 import re
 import time
@@ -151,7 +152,19 @@ def pending_artists(artists, resolved):
 
 
 def top_artists_from_silver(silver_glob, limit=50000, con=None):
-    """Artist names ordered by play count, most played first."""
+    """Artist names ordered by play count, most played first.
+
+    Returns [] when the glob matches nothing, rather than raising. read_parquet
+    RAISES on an empty glob ("No files found that match the pattern") -- the
+    same trap the dbt models probe around with glob(), and Silver being empty
+    is a reachable state: wiped for disk space, LB_INGESTED_DUMP_IDS pre-seeded,
+    or ingest cleared and marked success. This function sits upstream of
+    dbt_run in the DAG, so raising here takes the whole nightly build down;
+    the no-API-key path already degrades gracefully and this makes the API-key
+    path match it.
+    """
+    if not glob.glob(str(silver_glob)):
+        return []
     owns_connection = con is None
     con = con or duckdb.connect()
     try:

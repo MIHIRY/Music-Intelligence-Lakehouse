@@ -13,6 +13,19 @@
   Idempotent (Verification step 6): each mart is dropped and recreated inside
   one transaction, so re-running a day replaces the marts rather than
   duplicating rows, and readers never observe a missing table.
+
+  THE ABSENCE OF AN EXPLICIT ROLLBACK IS NOT A BUG, and it has been tested
+  rather than assumed. DDL is transactional here, so when the CREATE fails the
+  macro aborts with the transaction still open, the connection closes, and the
+  DROP is rolled back with it -- the previous day's mart is still there.
+  Reproduced 2026-08-31 against the adapter this project actually uses:
+  BEGIN -> DROP -> a CREATE that raises -> close, and the table survives.
+  Adding a rollback would not change the outcome.
+
+  The real caveat is the one this loop does have: the transaction is PER MART,
+  so a failure partway through leaves the earlier marts refreshed and the later
+  ones from yesterday. That is a mixed-vintage export, never a missing table,
+  and the next successful run corrects it.
 #}
 {% macro export_marts_to_postgres(schema='gold', marts_var='exported_marts') %}
 

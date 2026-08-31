@@ -14,22 +14,8 @@
 -- and the personal rows appear automatically once the table shows up -- no
 -- flag to remember to flip.
 
--- Detection uses duckdb_tables() rather than adapter.get_relation(): measured,
--- get_relation false-negatives against an attached DuckDB (as local_dev.py
--- uses in place of Postgres), which would silently drop the personal history
--- instead of failing loudly. pg.information_schema works for Postgres but does
--- not exist on an attached DuckDB. duckdb_tables() returns 1 for BOTH.
-{% set probe %}
-    select count(*) as n from duckdb_tables()
-    where database_name = 'pg'
-      and schema_name   = 'staging'
-      and table_name    = 'stg_songs'
-{% endset %}
-
-{% set personal_exists = false %}
-{% if execute %}
-    {% set personal_exists = run_query(probe).columns[0][0] > 0 %}
-{% endif %}
+-- See the pg_staging_exists macro for how the table is detected and why.
+{% set personal_exists = pg_staging_exists('stg_songs') %}
 
 {% if not personal_exists %}
 

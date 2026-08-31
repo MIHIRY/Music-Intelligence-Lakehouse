@@ -79,6 +79,14 @@ select
 
     -- Actual time listened. Null-safe: sum ignores nulls, so a session made
     -- entirely of API rows yields null rather than a fake zero.
+    --
+    -- A session that STRADDLES the export cut-over is the one case this
+    -- number is not the whole session: sum ignores the API rows' nulls and
+    -- returns the export half only, which looks like a real total rather than
+    -- a partial one. Reachable for at most a single session -- an API play
+    -- within the gap threshold of the last export play on 2024-10-19 --
+    -- so it is signalled rather than corrected: compare detailed_listens with
+    -- listen_count, and treat minutes_played as complete only when they match.
     sum(minutes_played)                 as minutes_played,
 
     count(*)                            as listen_count,

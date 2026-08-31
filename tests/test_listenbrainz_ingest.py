@@ -154,6 +154,17 @@ class TestVerifySha256:
         with pytest.raises(ValueError, match="checksum mismatch"):
             verify_sha256(f, hashlib.sha256(b"listenbrainz").hexdigest())
 
+    def test_an_empty_checksum_body_is_a_failure_not_a_crash(self, tmp_path):
+        """A mirror can answer 200 with an empty body. split()[0] would raise
+        IndexError, which download_dump's `except ValueError` resume path does
+        not catch -- so the dump failed with a misleading traceback instead of
+        being refetched as corrupt."""
+        f = tmp_path / "dump.tar.zst"
+        f.write_bytes(b"listenbrainz")
+        for body in ("", "    "):
+            with pytest.raises(ValueError):
+                verify_sha256(f, body)
+
     def test_accepts_the_servers_two_field_checksum_line(self, tmp_path):
         """The published .sha256 is '<hex>  <filename>', not a bare digest."""
         f = tmp_path / "dump.tar.zst"

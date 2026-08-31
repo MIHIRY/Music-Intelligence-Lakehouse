@@ -627,9 +627,17 @@ def recommend_trending_for_me(limit: int = 15, lookback_months: int = 12,
                ROUND(lo.repeat_listener_ratio::numeric, 3) AS global_loyalty
         FROM {RECOMMENDATIONS} r
         -- Every join below is LEFT. The graph, not genre, decides who is
-        -- recommended: an artist Last.fm could not classify (3% of them) or
-        -- one below the loyalty mart's listener floor is still a valid
-        -- recommendation, and an inner join would silently drop them.
+        -- recommended: an artist Last.fm could not classify (3 in 100) is
+        -- still a valid recommendation, and an inner join would silently
+        -- drop it.
+        --
+        -- The min_listeners floor below is the ONE deliberate exception, and
+        -- it is a caller-supplied quality knob rather than a join artefact.
+        -- Measured over the real mart (724,566 recommendations, 36,481
+        -- users): every recommended artist is present in the loyalty mart, so
+        -- the COALESCE never fires on a NULL, and the default floor of 50
+        -- keeps 701,587 of them -- 19.23 of 19.86 per user on average, with 2
+        -- users out of 36,481 left with none. Lower min_listeners to widen it.
         LEFT JOIN genre_of  g  ON g.artist_name = r.artist_name
         LEFT JOIN my_genres mg ON mg.artist_genre = g.artist_genre
         LEFT JOIN {ARTIST_LIFECYCLE} l  ON l.artist_name  = r.artist_name

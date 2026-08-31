@@ -19,17 +19,7 @@ with plays as (
 
 ),
 
-{% set saved_probe %}
-    select count(*) as n from duckdb_tables()
-    where database_name = 'pg'
-      and schema_name   = 'staging'
-      and table_name    = 'stg_saved_tracks'
-{% endset %}
-
-{% set saved_exists = false %}
-{% if execute %}
-    {% set saved_exists = run_query(saved_probe).columns[0][0] > 0 %}
-{% endif %}
+{% set saved_exists = pg_staging_exists('stg_saved_tracks') %}
 
 -- Liked Songs. Full-refreshed hourly by the personal pipeline, and until this
 -- model nothing read it. It is what turns a skip report into a keep/drop

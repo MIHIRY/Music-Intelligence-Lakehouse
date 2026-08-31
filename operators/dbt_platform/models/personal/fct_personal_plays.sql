@@ -39,22 +39,10 @@ span as (
 {#
   The personal Postgres pipeline is OPTIONAL, exactly as it is for
   stg_personal_listens: the hourly DAG may not be deployed, and this model must
-  still build. The probe is duckdb_tables() rather than adapter.get_relation()
-  because get_relation false-negatives against an attached DuckDB (which
-  local_dev.py uses in place of Postgres) -- that would silently drop the API
-  half instead of failing loudly.
+  still build without it. See the pg_staging_exists macro for why the check is
+  duckdb_tables() and why it takes a var override.
 #}
-{% set probe %}
-    select count(*) as n from duckdb_tables()
-    where database_name = 'pg'
-      and schema_name   = 'staging'
-      and table_name    = 'stg_songs'
-{% endset %}
-
-{% set personal_exists = false %}
-{% if execute %}
-    {% set personal_exists = run_query(probe).columns[0][0] > 0 %}
-{% endif %}
+{% set personal_exists = pg_staging_exists('stg_songs') %}
 
 api as (
 
@@ -217,17 +205,7 @@ lastfm_genres as (
 
 ),
 
-{% set genre_probe %}
-    select count(*) as n from duckdb_tables()
-    where database_name = 'pg'
-      and schema_name   = 'staging'
-      and table_name    = 'stg_genres'
-{% endset %}
-
-{% set genres_exist = false %}
-{% if execute %}
-    {% set genres_exist = run_query(genre_probe).columns[0][0] > 0 %}
-{% endif %}
+{% set genres_exist = pg_staging_exists('stg_genres') %}
 
 -- Fallback: the Spotify API's own genre. Keyed on artist_id upstream, joined
 -- here by name for the same reason. One genre per artist -- main.py keeps only

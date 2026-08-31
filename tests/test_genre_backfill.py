@@ -19,6 +19,7 @@ from genre_backfill import (
     choose_genre,
     fetch_top_tags,
     pending_artists,
+    top_artists_from_silver,
     write_dim,
 )
 
@@ -210,3 +211,34 @@ class TestBackfillGenres:
         ]
         con.close()
         assert cols == ["artist_name", "artist_genre"]
+
+
+class TestEmptySilverDegrades:
+    """genre_backfill sits UPSTREAM of dbt_run in listenbrainz_dag, so anything
+    that raises here takes the whole nightly build down -- gold marts included.
+    Silver being empty is reachable: wiped for disk space, LB_INGESTED_DUMP_IDS
+    pre-seeded, or ingest cleared and marked success."""
+
+    def test_missing_silver_returns_no_artists_instead_of_raising(self, tmp_path):
+        """read_parquet RAISES on a glob that matches nothing rather than
+        returning zero rows -- the same trap the dbt models probe around."""
+        assert top_artists_from_silver(str(tmp_path / "listens-*.parquet")) == []
+
+    def test_backfill_still_writes_the_dim_when_silver_is_empty(self, tmp_path):
+        """dbt reads the dim as a source, so it must exist even on a run that
+        resolved nothing. The no-API-key path already guaranteed this; the
+        API-key path must match it."""
+        out = tmp_path / "dim.parquet"
+
+        def never_called(*a, **k):
+            raise AssertionError("no artist should be fetched from an empty Silver")
+
+        stats = backfill_genres(
+            silver_glob=str(tmp_path / "listens-*.parquet"),
+            out_path=out,
+            api_key="k",
+            opener=never_called,
+            log=lambda *a, **k: None,
+        )
+        assert stats["matched"] == 0
+        assert out.exists()

@@ -178,6 +178,42 @@ class TestTheBugsThisReplaced:
             src = inspect.getsource(db.TOOL_FUNCS[name])
             assert "{LOCAL_DATE}" in src, f"{name} does not filter on local time"
 
+    def test_no_query_contains_an_unescaped_percent(self):
+        """psycopg2 %-formats every query it is given params for, so a literal
+        `%` anywhere in the SQL -- including inside a `--` comment -- eats a
+        placeholder and raises "not enough arguments for format string".
+
+        run_tool catches that TypeError and reports it as bad arguments, so the
+        tool looks like Claude's fault and is retried forever. smoke_queries
+        cannot catch it either: its DuckDB path rewrites %s to ? and DuckDB does
+        no %-formatting at all, so the smoke run passes on a query that can
+        never execute against Postgres. A literal percent must be written %%.
+        """
+        import ast
+
+        def text_of(node):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                return node.value
+            if isinstance(node, ast.JoinedStr):
+                return "".join(
+                    v.value if isinstance(v, ast.Constant) else "{X}"
+                    for v in node.values
+                )
+            return None
+
+        tree = ast.parse(inspect.getsource(db))
+        offenders = []
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not node.args:
+                continue
+            sql = text_of(node.args[0])
+            if not sql or "SELECT" not in sql.upper():
+                continue
+            for m in re.finditer(r"%(?!s)(?!%)", sql):
+                line = sql[: m.start()].count(chr(10)) + node.args[0].lineno
+                offenders.append((line, sql[max(0, m.start() - 40): m.start() + 15]))
+        assert offenders == [], f"unescaped % in SQL: {offenders}"
+
     def test_the_bot_never_imports_duckdb(self):
         """DuckDB is single-writer and Airflow holds it during the nightly
         build; a reader here would deadlock it."""

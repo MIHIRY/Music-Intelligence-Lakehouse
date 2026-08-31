@@ -242,8 +242,17 @@ def verify_sha256(path, expected):
 
     `expected` may be a bare hex digest or the whole published `.sha256` line,
     which is "<hex>  <filename>".
+
+    An empty or whitespace-only body is treated as a checksum FAILURE, not as
+    a crash: a mirror can answer 200 with nothing in it, and `.split()[0]`
+    would raise IndexError, which download_dump's `except ValueError` resume
+    path does not catch. The dump would then fail with a misleading traceback
+    instead of being refetched as corrupt.
     """
-    expected_hex = expected.split()[0].strip().lower()
+    parts = (expected or "").split()
+    if not parts:
+        raise ValueError(f"empty sha256 body for {path}")
+    expected_hex = parts[0].strip().lower()
 
     digest = hashlib.sha256()
     with open(path, "rb") as f:

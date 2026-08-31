@@ -9,6 +9,13 @@ unit_tests:
 
   - name: test_api_rows_inside_the_export_span_are_dropped
     model: fct_personal_plays
+    # Force the populated branch. fct_personal_plays and
+    # rpt_personal_track_quality read the optional hourly-pipeline tables only
+    # when they are reachable, and a fixture cannot be injected into a branch
+    # that references no source -- the test would silently return zero rows.
+    overrides:
+      vars:
+        personal_pg_tables_present: 1
     given:
       - input: ref('stg_spotify_history')
         rows:
@@ -49,6 +56,13 @@ unit_tests:
   # completely reasonable in a chart.
   - name: test_api_rows_carry_no_minutes_and_no_completion
     model: fct_personal_plays
+    # Force the populated branch. fct_personal_plays and
+    # rpt_personal_track_quality read the optional hourly-pipeline tables only
+    # when they are reachable, and a fixture cannot be injected into a branch
+    # that references no source -- the test would silently return zero rows.
+    overrides:
+      vars:
+        personal_pg_tables_present: 1
     given:
       - input: ref('stg_spotify_history')
         rows:
@@ -76,6 +90,13 @@ unit_tests:
   # primary (75% of plays); the Spotify API dim only fills what Last.fm missed.
   - name: test_genre_prefers_lastfm_and_falls_back_to_the_spotify_dim
     model: fct_personal_plays
+    # Force the populated branch. fct_personal_plays and
+    # rpt_personal_track_quality read the optional hourly-pipeline tables only
+    # when they are reachable, and a fixture cannot be injected into a branch
+    # that references no source -- the test would silently return zero rows.
+    overrides:
+      vars:
+        personal_pg_tables_present: 1
     given:
       - input: ref('stg_spotify_history')
         rows:
